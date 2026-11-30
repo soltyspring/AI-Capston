@@ -102,7 +102,22 @@ Vite가 `/api`를 로컬 8000 포트로 전달합니다. 프로덕션 배포에�
 
 ### 상세 분석: 로컬 운영 챗봇과 PDF
 
-저장소 루트에서 Windows PowerShell을 열고 백엔드를 실행합니다.
+로컬 생성 모델은 [Ollama](https://docs.ollama.com/)의 `qwen2.5:3b` 또는 가지고 있는 Qwen 3B를 사용합니다. Ollama로 시작할 경우 클라우드 기능을 끈 상태로 실행하고 모델을 한 번 내려받습니다. 이미 Ollama가 실행 중이면 설정을 적용한 뒤 재시작합니다.
+
+```powershell
+# 모델을 서비스할 터미널에서
+$env:OLLAMA_NO_CLOUD = '1'
+ollama serve
+```
+
+```powershell
+# 저장소 루트의 별도 터미널에서
+ollama pull qwen2.5:3b
+```
+
+기존 GGUF를 사용하는 경우 llama.cpp의 `llama-server -m <GGUF 경로> --host 127.0.0.1 --port 18081 --alias qwen2.5:3b -c 8192`로 모델을 열고, 아래 `AICAP_RAG_URL`을 `http://127.0.0.1:18081/v1`로 바꿉니다. 별칭을 바꾼 경우 `AICAP_RAG_MODEL`도 맞춰 주세요.
+
+저장소 루트에서 Windows PowerShell로 백엔드를 실행합니다.
 
 ```powershell
 python -m venv .venv
@@ -110,6 +125,8 @@ python -m venv .venv
 $env:AICAP_LOCAL_MONITOR = '1'
 $env:AICAP_TRACE = 'data/demo.jsonl'
 $env:AICAP_TRAIN = '0'
+$env:AICAP_RAG_MODEL = 'qwen2.5:3b'
+$env:AICAP_RAG_URL = 'http://127.0.0.1:11434/v1'
 .venv/Scripts/python.exe -m uvicorn backend.api:app --host 127.0.0.1 --port 8000 --no-proxy-headers
 ```
 
@@ -120,18 +137,32 @@ npm ci
 npm run dev:local
 ```
 
-`http://127.0.0.1:5173/#analysis`의 **운영 챗봇과 리포트**에서 대기·첫 응답·완료 시간, 오류, 요청 수를 질문할 수 있습니다. 운영 기록이 없다면 데이터 출처를 **예시 데이터**로 바꿔서 체험하세요. 일간·주간·월간은 각각 최근 24시간·7일·30일을 집계하며, 미리보기에서 PDF를 내려받을 수 있습니다. 운영 기록은 `AICAP_MONITOR_DB`에 설정한 SQLite 경로에서 읽습니다. 예시 수치는 DB에 기록되지 않습니다.
+`http://127.0.0.1:5173/#analysis`의 **운영 챗봇과 리포트**에서 시작합니다. 운영 기록이 없다면 **예시 데이터**를 선택하세요. 예시 데이터에는 요청 계측값과 가상 라우터·vLLM 로그가 포함됩니다.
 
-로컬 챗봇은 정해진 한국어 표현을 처리하고 외부 모델 API를 호출하지 않습니다. 운영 챗봇 UI는 루프백 주소의 Vite 개발 모드에만 표시되며, 백엔드 경로도 위 환경 변수를 켠 경우에만 등록됩니다.
+- **질문:** “최근 어느 서버에서 대기 시간이 늘었어?”, “11월 20일부터 25일까지 ai1의 HTTP 502 오류와 GPU 로그를 요약해줘”처럼 질문합니다. 시간·서버별 운영 이벤트와 서버 로그를 지정 범위로 좁힌 뒤 BM25로 관련 근거를 찾습니다. 각 답변의 `[M1]`, `[E1]`, `[L1]` 같은 ID로 집계, 운영 이벤트, 로그를 대조할 수 있습니다.
+- **리포트:** 최근 24시간·7일·30일 또는 최대 90일의 시작일과 종료일을 선택합니다. 지정 기간은 한국 표준시로 종료일까지 포함하며, 직전의 같은 길이 구간과 비교합니다. **보고 문서 정보**에 회사명·소속·직책·작성자·보고 대상·서비스명을 입력하면 문서 번호와 작성 시각이 함께 표시됩니다. PDF는 화면에서 확인한 미리보기의 데이터와 모델 문장을 그대로 사용합니다.
+- **연결이 안 될 때:** 모델을 설정하지 않았거나 응답 검증에 실패하면 운영 DB 집계와 검색 근거를 표시하고 모델 상태를 알려줍니다. 로그 인덱스도 별도로 연결 상태를 표시합니다. UI와 API는 루프백 주소에서만 사용할 수 있으며 모델 요청도 루프백 주소로 보냅니다.
 
-실제 QLess 이력을 분석하려면 권한이 있는 접속 환경에서 BlueCL 운영 DB의 필요한 통계 필드만 읽기 전용으로 가져옵니다. 스냅샷은 사용자 홈에 저장되며, 이 경로는 로컬 수집기의 DB와 별도로 유지합니다.
+PDF 첫 장에는 회의용 서비스 영향, 직전 대비 성능, 담당 역할과 시점이 있는 후속 조치 제안을 배치했습니다. 다음 장에는 서버별 지연 추이와 계측 범위를, 이후에는 오류·관측 이상과 AI 해설의 출처를 표시합니다. 오류 건수는 영향을 받은 **계측 요청 수**이며, 고유 사용자 수나 전체 장애 시간으로 해석할 수 없습니다. 첫 응답 2초와 완료 30초는 이 보고서의 비교 기준입니다. QLess 배정 대기는 vLLM 내부 대기와 별도의 지표입니다. 보고서 구성과 지표 해석은 [AWS 운영 상태 보고 지침](https://docs.aws.amazon.com/wellarchitected/latest/operational-excellence-pillar/understanding-operational-health.html), [Google SRE 장애 보고 사례](https://sre.google/sre-book/example-postmortem/), [vLLM 지표 정의](https://docs.vllm.ai/en/stable/usage/metrics/)를 참고했습니다.
+
+#### 운영 DB와 서버 로그 연결
+
+권한이 있는 SSH 계정으로 운영 DB와 서버 로그를 읽기 전용으로 가져옵니다. `--log-target`의 왼쪽에는 운영 DB와 동일한 논리 서버 ID를 씁니다. 대상마다 `--log-target`을 반복할 수 있습니다. `--log-unit`은 각 대상에서 읽을 journald 서비스 이름입니다. 권한이 있는 원격 JSONL 로그 파일이 있다면 `--log-file`로 지정할 수 있습니다.
 
 ```powershell
-.venv/Scripts/python.exe tools/snapshot_qless_monitor.py --host "<계정>@<QLess 호스트>" --identity "<SSH 개인 키 경로>"
+.venv/Scripts/python.exe -m tools.snapshot_qless_monitor --host "<계정>@<QLess DB 호스트>" --identity "<SSH 개인 키 경로>" `
+  --log-target "ai1=<계정>@<모델 서버>" --log-unit vllm.service `
+  --log-target "ai=<계정>@<라우터 서버>" --log-unit round-balancer.service
 $env:AICAP_MONITOR_SNAPSHOT = "$env:USERPROFILE/.local/share/aicap/data/qless-ops-snapshot.sqlite3"
 ```
 
-위 변수를 사용해 백엔드를 실행한 후 출처를 **로컬 운영 기록**으로 선택합니다. 새 운영 이력을 반영하려면 스냅샷 명령을 다시 실행합니다. 보고서에 스냅샷 시각과 실제 관측 범위가 표시됩니다.
+파일을 이미 가지고 있으면 `.venv/Scripts/python.exe -m tools.import_qless_logs <파일 경로> --server ai1`로 인덱싱할 수 있습니다. 입력은 `journalctl -o json` 또는 한 줄에 하나씩 다음 필드를 담은 UTF-8 JSONL입니다. `--server`를 주면 로그의 호스트명 대신 운영 DB 서버 ID를 사용합니다.
+
+```json
+{"timestamp":"2026-11-25T14:20:00+09:00","server":"ai1","service":"vllm","level":"warning","message":"KV cache preemption observed"}
+```
+
+스냅샷과 로그 인덱스는 기본적으로 사용자 홈의 `.local/share/aicap/data`에 별도 파일로 저장됩니다. 스냅샷 대신 현재 운영 DB를 읽으려면 `AICAP_MONITOR_DB`를 지정합니다. 인덱스 위치를 바꾸려면 백엔드와 가져오기 명령에 같은 `AICAP_LOG_INDEX`를 설정합니다. 백엔드를 실행하고 **로컬 운영 기록**을 선택하세요. 수집한 로그만 검색되므로 장애 판단에는 화면에 표시된 데이터 범위를 함께 확인하세요.
 
 ## 구조
 
