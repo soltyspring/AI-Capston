@@ -839,7 +839,14 @@ app = FastAPI(title="AICAP simulation API", lifespan=lifespan)
 
 if os.environ.get('AICAP_LOCAL_MONITOR') == '1':
     from backend.monitoring_local import router_for
-    app.include_router(router_for(Path(os.environ.get('AICAP_MONITOR_SNAPSHOT') or MONITOR_DB)))
+    from backend.monitoring_ops import router_for as ops_router_for
+    _monitor_source = Path(os.environ.get('AICAP_MONITOR_SNAPSHOT') or MONITOR_DB)
+    app.include_router(router_for(_monitor_source))
+    app.include_router(ops_router_for(_monitor_source))
+
+if os.environ.get('AICAP_CONSOLE') == '1':
+    from backend.console_api import router as console_router
+    app.include_router(console_router())
 
 
 class Control(BaseModel):

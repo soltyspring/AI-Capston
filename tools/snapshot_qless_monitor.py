@@ -11,7 +11,9 @@ from tempfile import TemporaryDirectory
 TABLES = {
     'real_requests': ('received_at REAL, server_id TEXT, status TEXT, failure_reason TEXT, '
                       'queue_wait_seconds REAL, first_response_seconds REAL, completion_seconds REAL, http_status INTEGER'),
-    'resource_samples': 'sampled_at REAL, server_id TEXT, healthy INTEGER, waiting_requests REAL',
+    'resource_samples': ('sampled_at REAL, server_id TEXT, healthy INTEGER, waiting_requests REAL, '
+                         'running_requests REAL, router_waiting REAL, gpu_utilization_pct REAL, '
+                         'gpu_memory_used_mib REAL, gpu_memory_total_mib REAL, cpu_pct REAL, memory_pct REAL'),
     'resource_incidents': 'server_id TEXT, started_at REAL, ended_at REAL',
 }
 LIMITS = {'real_requests': 300_000, 'resource_samples': 5_500_000, 'resource_incidents': 100_000}
@@ -27,8 +29,10 @@ with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=4)) as db
     db.execute('begin')
     out.write((json.dumps([end,start])+'\\n').encode())
     for name,fields,condition,limit in __TABLES__:
-        cursor=db.execute(f'SELECT {fields} FROM {name} WHERE {condition} LIMIT ?', (start,end,limit+1))
-        out.write((json.dumps(name)+'\\n').encode())
+        present={row[1] for row in db.execute(f'PRAGMA table_info({name})')}
+        fields=[field for field in fields if field in present]
+        cursor=db.execute(f'SELECT {",".join(fields)} FROM {name} WHERE {condition} LIMIT ?', (start,end,limit+1))
+        out.write((json.dumps({'table':name,'columns':fields})+'\\n').encode())
         for i,row in enumerate(cursor):
             if i>=limit: raise SystemExit(f'{name} exceeded snapshot limit')
             out.write((json.dumps(row,separators=(',',':'))+'\\n').encode())
@@ -36,11 +40,50 @@ with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=4)) as db
 '''
 
 
+def column_names(ddl):
+    return [column.split()[0] for column in ddl.split(',')]
+
+
+def load_packet(records, db, totals):
+    """Write the streamed tables; older remote scripts sent only a table name before rows."""
+    table = columns = None
+    batch = []
+
+    def flush():
+        if batch:
+            marks = ','.join('?' for _ in batch[0])
+            db.executemany(f'INSERT INTO {table} ({",".join(columns)}) VALUES ({marks})', batch)
+            totals[table] += len(batch)
+            batch.clear()
+
+    for line in records:
+        value = json.loads(line)
+        if isinstance(value, list):
+            if table is None or len(value) != len(columns):
+                raise ValueError('Unexpected snapshot row')
+            batch.append(value)
+            if len(batch) >= 4096:
+                flush()
+            continue
+        flush()
+        if value is None:
+            return
+        name, given = (value.get('table'), value.get('columns')) if isinstance(value, dict) else (value, None)
+        if name not in TABLES:
+            raise ValueError('Unexpected source table')
+        allowed = column_names(TABLES[name])
+        columns = allowed[:len(allowed) if name != 'resource_samples' else 4] if given is None else given
+        if not columns or any(column not in allowed for column in columns):
+            raise ValueError('Unexpected source columns')
+        table = name
+    raise ValueError('Incomplete snapshot')
+
+
 def sync(host, identity, destination):
     clauses = {'real_requests': 'received_at>=? AND received_at<=?',
                'resource_samples': 'sampled_at>=? AND sampled_at<=?',
                'resource_incidents': '(ended_at IS NULL OR ended_at>?) AND started_at<=?'}
-    fields = [(table, ','.join(col.split()[0] for col in ddl.split(',')), clauses[table], LIMITS[table])
+    fields = [(table, column_names(ddl), clauses[table], LIMITS[table])
               for table, ddl in TABLES.items()]
     script = REMOTE.replace('__TABLES__', repr(fields))
     path = destination.expanduser().resolve()
@@ -60,29 +103,7 @@ def sync(host, identity, destination):
                     db.execute(f'CREATE TABLE {table} ({ddl})')
                 db.execute('CREATE TABLE snapshot_meta (captured_at INTEGER, retained_since INTEGER)')
                 db.execute('INSERT INTO snapshot_meta VALUES (?,?)', (captured, since))
-                table = None
-                batch = []
-                def flush():
-                    if batch:
-                        marks = ','.join('?' for _ in batch[0])
-                        db.executemany(f'INSERT INTO {table} VALUES ({marks})', batch)
-                        totals[table] += len(batch)
-                        batch.clear()
-                for line in records:
-                    value = json.loads(line)
-                    if not isinstance(value, list):
-                        flush()
-                        if value is None:
-                            break
-                        if value not in TABLES:
-                            raise ValueError('Unexpected source table')
-                        table = value
-                    else:
-                        batch.append(value)
-                        if len(batch) >= 4096:
-                            flush()
-                else:
-                    raise ValueError('Incomplete snapshot')
+                load_packet(records, db, totals)
                 db.execute('CREATE INDEX requests_time ON real_requests(received_at)')
                 db.execute('CREATE INDEX resources_time ON resource_samples(sampled_at)')
         finally:

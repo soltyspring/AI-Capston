@@ -1,0 +1,639 @@
+import React, {useEffect, useMemo, useRef, useState} from 'react'
+import {CheckCircle2, Circle, CircleSlash, Loader2, Plus, Printer, Send, Trash2, Upload, XCircle} from 'lucide-react'
+import {ALERT_STATUS, call, CLUSTER, date, duration, HEALTH, INSTALL, ms, number, SEVERITY, when} from './api.js'
+
+const go = tab => { window.location.hash = `#console/${tab}` }
+
+function useAction() {
+  const [busy, setBusy] = useState(''), [error, setError] = useState(''), [notice, setNotice] = useState('')
+  async function run(key, task, success) {
+    setBusy(key); setError(''); setNotice('')
+    try { const result = await task(); if (success) setNotice(success); return result }
+    catch (e) { setError(e.message); return undefined }
+    finally { setBusy('') }
+  }
+  return {busy, error, notice, run, setError, setNotice}
+}
+
+const Feedback = ({action}) => <>
+  {action.error && <p className="console-error" role="alert">{action.error}</p>}
+  {action.notice && <p className="console-notice" role="status">{action.notice}</p>}
+</>
+
+const Chip = ({kind, children}) => <span className={`console-chip ${kind || ''}`}>{children}</span>
+
+function NeedCluster({cluster, children}) {
+  if (cluster) return children
+  return <section className="routing-analysis-card"><h3>클러스터가 없습니다</h3><p>먼저 클러스터를 만들고 서버를 등록해 주세요.</p>
+    <button className="console-primary" onClick={() => go('overview')}>시작하기로 이동</button></section>
+}
+
+function NeedActive({cluster, children}) {
+  if (cluster?.status === 'active' || cluster?.status === 'degraded') return children
+  return <section className="routing-analysis-card"><h3>설치·배포가 필요합니다</h3>
+    <p>{cluster?.name} 클러스터는 아직 {CLUSTER[cluster?.status] || '설치 전'} 상태입니다. 설치·배포를 마치면 요청을 보낼 수 있습니다.</p>
+    <button className="console-primary" onClick={() => go('deploy')}>설치·배포로 이동</button></section>
+}
+
+// ---------- overview ----------
+
+export function OverviewPage({me, clusters, setClusterId, refresh}) {
+  const action = useAction()
+  const done = me.onboarding.filter(step => step.done).length
+  const targets = {profile: 'settings', cluster: 'overview', servers: 'clusters', deploy: 'deploy', loadtest: 'loadtest', chat: 'playground', rag: 'knowledge'}
+  async function create(kind) {
+    const created = await action.run(kind, () => kind === 'empty'
+      ? call('/clusters', {body: {name: `클러스터 ${clusters.length + 1}`}})
+      : call(`/clusters/preset/${kind}`, {method: 'POST'}))
+    if (created) { setClusterId(created.id); await refresh(); go('clusters') }
+  }
+  return <>
+    <section className="routing-analysis-card">
+      <div className="console-heading"><div><h3>도입 단계</h3><p>{done}/{me.onboarding.length}단계 완료 · 단계를 누르면 해당 화면으로 이동합니다.</p></div></div>
+      <ol className="console-steps">{me.onboarding.map((step, index) => <li key={step.key}>
+        <button type="button" onClick={() => go(targets[step.key])} className={step.done ? 'done' : ''}>
+          {step.done ? <CheckCircle2 size={20} aria-hidden="true"/> : <Circle size={20} aria-hidden="true"/>}
+          <span><small>{index + 1}단계</small>{step.label}</span><em>{step.done ? '완료' : '진행 전'}</em>
+        </button></li>)}</ol>
+    </section>
+    <section className="routing-analysis-card">
+      <h3>클러스터 만들기</h3>
+      <p>클러스터는 로드밸런서 1대와 그 아래 GPU 서버들로 구성됩니다. 만든 뒤에도 서버를 자유롭게 추가·삭제할 수 있습니다.</p>
+      <div className="console-cards three">
+        <article><h4>QLess 운영 클러스터</h4><p>우리 서버(ai·ai1·ai2)와 운영 로드밸런서를 불러옵니다. 모델이 이미 설치되어 있어 설치 단계는 건너뛰거나 시연만 합니다.</p>
+          <button className="console-primary" disabled={Boolean(action.busy)} onClick={() => create('qless')}>{action.busy === 'qless' ? '불러오는 중…' : '불러오기'}</button></article>
+        <article><h4>데모 클러스터</h4><p>A100 1대·L4 2대 가상 서버로 설치부터 분배 테스트까지 바로 체험합니다. 실제 서버에는 명령을 보내지 않습니다.</p>
+          <button className="console-secondary" disabled={Boolean(action.busy)} onClick={() => create('demo')}>{action.busy === 'demo' ? '만드는 중…' : '데모 만들기'}</button></article>
+        <article><h4>빈 클러스터</h4><p>우리 회사 서버를 직접 등록합니다. 로드밸런서를 지정하고 GPU 서버를 추가해 주세요.</p>
+          <button className="console-secondary" disabled={Boolean(action.busy)} onClick={() => create('empty')}>{action.busy === 'empty' ? '만드는 중…' : '빈 클러스터 만들기'}</button></article>
+      </div>
+      <Feedback action={action}/>
+    </section>
+    {clusters.length > 0 && <section className="routing-analysis-card">
+      <h3>운영 중인 클러스터</h3>
+      <div className="console-cards">{clusters.map(c => <article key={c.id} className="console-cluster-card">
+        <div className="console-heading"><h4>{c.name}</h4><Chip kind={c.status === 'active' ? 'ok' : c.status === 'degraded' ? 'bad' : 'muted'}>{CLUSTER[c.status]}</Chip></div>
+        <dl className="console-dl">
+          <div><dt>로드밸런서</dt><dd>{c.lb || '미지정'}</dd></div>
+          <div><dt>정상 GPU 서버</dt><dd>{c.healthy_workers}/{c.workers}대</dd></div>
+          <div><dt>24시간 요청</dt><dd>{number(c.requests_24h)}건</dd></div>
+          <div><dt>평균 응답</dt><dd>{ms(c.avg_latency_ms)}</dd></div>
+        </dl>
+        <p className="console-muted">{c.model} · {c.policy_label}{c.open_alerts ? ` · 열린 알림 ${c.open_alerts}건` : ''}</p>
+        <button className="console-secondary" onClick={() => {setClusterId(c.id); go('clusters')}}>관리</button>
+      </article>)}</div>
+    </section>}
+  </>
+}
+
+// ---------- clusters & servers ----------
+
+const emptyServer = {name: '', role: 'worker', host: '', ssh_port: 22, ssh_user: 'ubuntu', gpu: 'A10G', gpu_count: 1, weight: 1, endpoint: '', preinstalled: false}
+
+function ServerForm({initial, me, onSubmit, onCancel, submitLabel, lockRole}) {
+  const [form, setForm] = useState(initial)
+  const set = (key, cast = value => value) => event => setForm(previous => ({...previous, [key]: cast(event.target.type === 'checkbox' ? event.target.checked : event.target.value)}))
+  return <form className="console-form console-server-form" onSubmit={event => {event.preventDefault(); onSubmit(form)}}>
+    <div className="console-row">
+      <label>서버 이름<input value={form.name} onChange={set('name')} required maxLength={40} placeholder="gpu-01"/></label>
+      {!lockRole && <label>역할<select value={form.role} onChange={set('role')}><option value="worker">GPU 서버 (모델 실행)</option><option value="lb">로드밸런서</option></select></label>}
+      <label>호스트 (IP·도메인)<input value={form.host} onChange={set('host')} required maxLength={253} placeholder="10.0.1.21"/></label>
+    </div>
+    <div className="console-row">
+      <label>SSH 포트<input type="number" min="1" max="65535" value={form.ssh_port} onChange={set('ssh_port', Number)} required/></label>
+      <label>SSH 사용자<input value={form.ssh_user} onChange={set('ssh_user')} required pattern="[a-z_][a-z0-9_-]*" maxLength={32}/></label>
+      {form.role === 'worker' && <>
+        <label>GPU<select value={form.gpu} onChange={set('gpu')}>{me.gpus.map(g => <option key={g}>{g}</option>)}</select></label>
+        <label>GPU 수<input type="number" min="1" max="16" value={form.gpu_count} onChange={set('gpu_count', Number)}/></label>
+        <label>가중치<input type="number" min="0.1" max="100" step="0.1" value={form.weight} onChange={set('weight', Number)}/></label>
+      </>}
+    </div>
+    {form.role === 'worker' && <label>모델 엔드포인트 (선택)<input value={form.endpoint} onChange={set('endpoint')} maxLength={200} placeholder="http://10.0.1.21:8000 · 비우면 GPU 성능 기반 시뮬레이션"/>
+      <small>vLLM·llama.cpp 등 OpenAI 호환 주소를 넣으면 실제 요청을 보냅니다.</small></label>}
+    <label className="console-check"><input type="checkbox" checked={form.preinstalled} onChange={set('preinstalled')}/>모델·게이트웨이가 이미 설치된 서버 (설치 단계를 건너뜀)</label>
+    <div className="console-actions"><button className="console-primary">{submitLabel}</button>{onCancel && <button type="button" className="console-ghost" onClick={onCancel}>취소</button>}</div>
+  </form>
+}
+
+export function ClustersPage({me, cluster, refresh, setClusterId}) {
+  const action = useAction()
+  const [adding, setAdding] = useState(false), [editing, setEditing] = useState(null)
+  const [settings, setSettings] = useState(null)
+  useEffect(() => { if (cluster) setSettings({name: cluster.name, model: cluster.model, policy: cluster.policy, max_per_server: cluster.max_per_server}) }, [cluster?.id, cluster?.name, cluster?.model, cluster?.policy, cluster?.max_per_server])
+  if (!cluster || !settings) return <NeedCluster cluster={cluster}/>
+  const qless = cluster.gateway_kind === 'qless'
+  const mutate = async (key, task, success) => { const result = await action.run(key, task, success); if (result !== undefined) await refresh(); return result }
+  return <>
+    <section className="routing-analysis-card">
+      <div className="console-heading"><div><h3>{cluster.name}</h3><p>{CLUSTER[cluster.status]} · 로드밸런서 {cluster.lb || '미지정'} · GPU 서버 {cluster.workers}대</p></div>
+        <button className="console-danger" disabled={Boolean(action.busy)} onClick={async () => {
+          if (!window.confirm(`${cluster.name} 클러스터와 서버·요청·알림 기록을 모두 삭제합니다. 되돌릴 수 없습니다. 계속할까요?`)) return
+          if (await mutate('delete-cluster', () => call(`/clusters/${cluster.id}`, {method: 'DELETE'}))) setClusterId(null)
+        }}><Trash2 size={15}/>클러스터 삭제</button></div>
+      {qless && <p className="console-notice">QLess 운영 로드밸런서({cluster.gateway_url})와 연결된 클러스터입니다. 요청 분배는 운영 라우터가 실제 GPU 상태로 결정하고, 상태 감시는 운영 상태 API를 사용합니다.</p>}
+      <form className="console-form" onSubmit={event => {event.preventDefault(); mutate('settings', () => call(`/clusters/${cluster.id}`, {method: 'PATCH', body: settings}), '클러스터 설정을 저장했습니다. 설치·배포를 다시 실행하면 로드밸런서에 반영됩니다.')}}>
+        <div className="console-row">
+          <label>클러스터 이름<input value={settings.name} maxLength={40} required onChange={e => setSettings({...settings, name: e.target.value})}/></label>
+          <label>모델<input list="console-models" value={settings.model} maxLength={120} required onChange={e => setSettings({...settings, model: e.target.value})}/>
+            <datalist id="console-models">{me.models.map(m => <option key={m} value={m}/>)}</datalist></label>
+        </div>
+        <div className="console-row">
+          <label>분배 정책<select value={settings.policy} disabled={qless} onChange={e => setSettings({...settings, policy: e.target.value})}>
+            {Object.entries(me.policies).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+          <label>서버당 동시 처리 수<input type="number" min="1" max="64" value={settings.max_per_server} onChange={e => setSettings({...settings, max_per_server: Number(e.target.value)})}/></label>
+        </div>
+        <div className="console-actions"><button className="console-primary" disabled={Boolean(action.busy)}>{action.busy === 'settings' ? '저장 중…' : '설정 저장'}</button></div>
+      </form>
+      <Feedback action={action}/>
+    </section>
+    <section className="routing-analysis-card">
+      <div className="console-heading"><div><h3>서버</h3><p>로드밸런서 1대와 그 아래 GPU 서버를 관리합니다. 서버를 추가하면 설치·배포에서 설치 과정을 진행합니다.</p></div>
+        <button className="console-primary" onClick={() => {setAdding(x => !x); setEditing(null)}}><Plus size={15}/>서버 추가</button></div>
+      {adding && <ServerForm me={me} initial={{...emptyServer, role: cluster.lb ? 'worker' : 'lb'}} submitLabel="등록"
+        onCancel={() => setAdding(false)}
+        onSubmit={async form => { if (await mutate('add', () => call(`/clusters/${cluster.id}/servers`, {body: form}), `${form.name} 서버를 등록했습니다.`)) setAdding(false) }}/>}
+      <div className="routing-analysis-table console-table"><table>
+        <thead><tr><th scope="col">서버</th><th scope="col">역할</th><th scope="col">주소</th><th scope="col">GPU</th><th scope="col">설치</th><th scope="col">상태</th><th scope="col">관리</th></tr></thead>
+        <tbody>{cluster.servers.map(s => <React.Fragment key={s.id}><tr>
+          <th scope="row">{s.name}{s.endpoint && <small>실제 엔드포인트</small>}</th>
+          <td>{s.role === 'lb' ? <Chip kind="info">로드밸런서</Chip> : `가중치 ${number(s.weight)}`}</td>
+          <td>{s.ssh_user}@{s.host}:{s.ssh_port}</td>
+          <td>{s.role === 'worker' ? `${s.gpu || '—'} × ${s.gpu_count}` : '—'}{s.tokens_per_second && <small>{number(s.tokens_per_second)} tok/s</small>}</td>
+          <td>{INSTALL[s.install_state] || s.install_state}{s.preinstalled ? <small>사전 설치</small> : null}</td>
+          <td><Chip kind={HEALTH[s.health]?.[1]}>{HEALTH[s.health]?.[0]}</Chip>{s.fault ? <small>장애 주입 중</small> : s.health_detail && <small>{s.health_detail}</small>}</td>
+          <td className="console-row-actions">
+            <button type="button" onClick={() => {setEditing(editing === s.id ? null : s.id); setAdding(false)}}>수정</button>
+            {s.role === 'worker' && <button type="button" onClick={() => mutate('lb', () => call(`/clusters/${cluster.id}`, {method: 'PATCH', body: {lb_server_id: s.id}}), `${s.name}을(를) 로드밸런서로 지정했습니다.`)}>LB로 지정</button>}
+            <button type="button" onClick={() => mutate('fault', () => call(`/servers/${s.id}/fault`, {body: {on: !s.fault}}), s.fault ? '장애 주입을 해제했습니다. 다음 상태 확인에서 복구됩니다.' : '장애를 주입했습니다. 다음 상태 확인에서 알림이 옵니다.')}>{s.fault ? '장애 해제' : '장애 주입'}</button>
+            <button type="button" className="danger" onClick={() => {
+              if (window.confirm(`${s.name} 서버를 클러스터에서 삭제할까요? 설치된 프로그램은 서버에 남고, 분배 대상에서만 빠집니다.`))
+                mutate('delete', () => call(`/servers/${s.id}`, {method: 'DELETE'}), `${s.name} 서버를 삭제했습니다.`)
+            }}>삭제</button>
+          </td></tr>
+          {editing === s.id && <tr><td colSpan="7"><ServerForm me={me} lockRole initial={{...emptyServer, ...s, gpu: s.gpu || 'A10G', endpoint: s.endpoint || '', preinstalled: Boolean(s.preinstalled)}} submitLabel="저장"
+            onCancel={() => setEditing(null)}
+            onSubmit={async form => {
+              const {name, host, ssh_port, ssh_user, gpu, gpu_count, weight, endpoint, preinstalled} = form
+              if (await mutate('edit', () => call(`/servers/${s.id}`, {method: 'PATCH', body: {name, host, ssh_port, ssh_user, gpu, gpu_count, weight, endpoint, preinstalled}}), '서버 정보를 저장했습니다.')) setEditing(null)
+            }}/></td></tr>}
+        </React.Fragment>)}</tbody>
+      </table></div>
+      {!cluster.servers.length && <p className="console-muted">등록된 서버가 없습니다. 로드밸런서부터 추가해 주세요.</p>}
+    </section>
+  </>
+}
+
+// ---------- deploy ----------
+
+const STEP_ICON = {done: CheckCircle2, skipped: CircleSlash, failed: XCircle, running: Loader2, pending: Circle, cancelled: CircleSlash}
+const STEP_LABEL = {done: '완료', skipped: '건너뜀', failed: '실패', running: '진행 중', pending: '대기', cancelled: '취소'}
+
+function useJob(jobId, onFinish) {
+  const [job, setJob] = useState(null)
+  const finish = useRef(onFinish)
+  finish.current = onFinish
+  useEffect(() => {
+    if (!jobId) return
+    let alive = true, timer
+    async function poll() {
+      try {
+        const data = await call(`/jobs/${jobId}`)
+        if (!alive) return
+        setJob(data)
+        if (['succeeded', 'failed'].includes(data.status)) { finish.current?.(data); return }
+      } catch { /* retry */ }
+      if (alive) timer = setTimeout(poll, 700)
+    }
+    poll()
+    return () => { alive = false; clearTimeout(timer) }
+  }, [jobId])
+  return job
+}
+
+export function DeployPage({cluster, refresh, me}) {
+  const action = useAction()
+  const [demonstrate, setDemonstrate] = useState(true), [jobId, setJobId] = useState(null), [history, setHistory] = useState([])
+  const job = useJob(jobId, refresh)
+  useEffect(() => {
+    if (!cluster) return
+    call(`/clusters/${cluster.id}/jobs`).then(items => {
+      setHistory(items)
+      const running = items.find(j => j.kind === 'deploy' && ['queued', 'running'].includes(j.status)) || items.find(j => j.kind === 'deploy')
+      setJobId(running?.id ?? null)
+    }).catch(() => {})
+  }, [cluster?.id, job?.status])
+  if (!cluster) return <NeedCluster cluster={cluster}/>
+  const groups = []
+  for (const step of job?.steps || []) {
+    const last = groups.at(-1)
+    if (last?.server === step.server) last.steps.push(step)
+    else groups.push({server: step.server, steps: [step]})
+  }
+  const running = job && ['queued', 'running'].includes(job.status)
+  return <>
+    <section className="routing-analysis-card">
+      <h3>설치·배포</h3>
+      <p>GPU 서버에 런타임과 모델({cluster.model})을 설치하고, 로드밸런서에 게이트웨이와 서버 목록을 반영한 뒤 분배 테스트까지 진행합니다.</p>
+      <ul className="console-bullets">
+        <li>사전 설치 서버(우리 서버)는 설치 단계를 건너뜁니다. ‘설치 과정 보여주기’를 켜면 단계를 순서대로 보여 주되 실제 명령은 실행하지 않습니다.</li>
+        <li>{me.ssh_enabled ? 'SSH 실행이 켜져 있어 새 서버에는 실제 명령을 보냅니다.' : '현재는 시연 실행기입니다. 새 서버에도 명령을 보내지 않고 설치 명령과 순서만 보여 줍니다. 실제 설치는 AICAP_CONSOLE_SSH=1 로 켭니다.'}</li>
+        <li>모델 엔드포인트가 등록된 서버는 응답 확인 단계에서 실제로 접속해 확인합니다.</li>
+      </ul>
+      <div className="console-actions">
+        <label className="console-check"><input type="checkbox" checked={demonstrate} onChange={e => setDemonstrate(e.target.checked)}/>설치 과정 보여주기 (발표·시연용)</label>
+        <button className="console-primary" disabled={Boolean(action.busy) || running} onClick={async () => {
+          const result = await action.run('deploy', () => call(`/clusters/${cluster.id}/deploy`, {body: {demonstrate}}))
+          if (result) setJobId(result.job_id)
+        }}>{running ? '진행 중…' : '설치·배포 실행'}</button>
+      </div>
+      <Feedback action={action}/>
+    </section>
+    {job && <section className="routing-analysis-card" aria-live="polite">
+      <div className="console-heading"><h3>작업 #{job.id}</h3><Chip kind={job.status === 'succeeded' ? 'ok' : job.status === 'failed' ? 'bad' : 'info'}>{{queued: '대기', running: '진행 중', succeeded: '완료', failed: '실패'}[job.status]}</Chip></div>
+      <p className="console-muted">시작 {when(job.created_at)}{job.finished_at ? ` · 종료 ${when(job.finished_at)}` : ''}{job.options?.demonstrate ? ' · 시연 모드' : ''}</p>
+      <div className="console-job">{groups.map((group, g) => <div key={g} className="console-job-group"><h4>{group.server}</h4><ol>
+        {group.steps.map((step, i) => { const Icon = STEP_ICON[step.status]; return <li key={i} className={step.status}>
+          <Icon size={18} className={step.status === 'running' ? 'spin' : ''} aria-hidden="true"/>
+          <div><strong>{step.title}</strong><code>{step.command}</code>{step.detail && <small>{step.detail}</small>}</div>
+          <em>{STEP_LABEL[step.status]}{step.seconds != null ? ` · ${number(step.seconds)}초` : ''}</em>
+        </li> })}
+      </ol></div>)}</div>
+      {job.result?.loadtest && <p className="console-notice">분배 테스트 결과는 분배 테스트 화면에서도 확인할 수 있습니다.</p>}
+    </section>}
+    {history.length > 1 && <section className="routing-analysis-card"><h3>작업 기록</h3><ul className="console-history">{history.map(j =>
+      <li key={j.id}><button type="button" onClick={() => setJobId(j.id)}>#{j.id} · {j.kind === 'deploy' ? '설치·배포' : '분배 테스트'} · {{queued: '대기', running: '진행 중', succeeded: '완료', failed: '실패'}[j.status]} · {when(j.created_at)}</button></li>)}</ul></section>}
+  </>
+}
+
+// ---------- load test ----------
+
+function LoadResult({result}) {
+  const top = Math.max(1, ...result.policies.flatMap(p => p.servers.map(s => s.count)))
+  const best = result.policies.length > 1 ? result.policies.reduce((a, b) => (a.p95_ms ?? Infinity) <= (b.p95_ms ?? Infinity) ? a : b) : null
+  return <>
+    {best && <p className="console-notice">같은 요청 {result.requests}건 기준 P95가 가장 낮은 정책: <strong>{best.policy_label}</strong> ({ms(best.p95_ms)})</p>}
+    <div className="console-cards">{result.policies.map(p => <article key={p.policy}>
+      <div className="console-heading"><h4>{p.policy_label}</h4>{p.simulated && <Chip kind="muted">시뮬레이션 포함</Chip>}</div>
+      <dl className="console-dl">
+        <div><dt>완료</dt><dd>{p.completed}/{p.requests}건</dd></div>
+        <div><dt>응답 P50</dt><dd>{ms(p.p50_ms)}</dd></div>
+        <div><dt>응답 P95</dt><dd>{ms(p.p95_ms)}</dd></div>
+        <div><dt>대기 P95</dt><dd>{ms(p.queue_p95_ms)}</dd></div>
+      </dl>
+      <div className="console-bars">{p.servers.map(s => <div key={s.server}>
+        <span>{s.server}</span><span>{s.count}건 · P95 {ms(s.p95_ms)}</span>
+        <i className="analysis-track"><i style={{width: `${s.count / top * 100}%`}}/></i>
+      </div>)}</div>
+    </article>)}</div>
+    <p className="console-muted">시뮬레이션 서버의 응답 시간은 GPU 성능과 동시 처리 수로 계산한 값입니다. 실제 엔드포인트 서버는 실측값입니다.</p>
+  </>
+}
+
+export function LoadTestPage({cluster, me, refresh}) {
+  const action = useAction()
+  const [form, setForm] = useState({requests: 24, concurrency: 6, policies: ['qless_predicted', 'round_robin']})
+  const [jobId, setJobId] = useState(null)
+  const job = useJob(jobId, refresh)
+  useEffect(() => {
+    if (!cluster) return
+    call(`/clusters/${cluster.id}/jobs`).then(items => {
+      const found = items.find(j => j.kind === 'loadtest') || items.find(j => j.result?.loadtest)
+      setJobId(found?.id ?? null)
+    }).catch(() => {})
+  }, [cluster?.id])
+  if (!cluster) return <NeedCluster cluster={cluster}/>
+  const qless = cluster.gateway_kind === 'qless'
+  const result = job?.kind === 'loadtest' ? job.result : job?.result?.loadtest
+  const running = job && ['queued', 'running'].includes(job.status)
+  const toggle = key => setForm(previous => ({...previous, policies: previous.policies.includes(key) ? previous.policies.filter(p => p !== key) : [...previous.policies, key]}))
+  return <NeedActive cluster={cluster}>
+    <section className="routing-analysis-card">
+      <h3>분배 테스트</h3>
+      <p>예시 질문을 동시에 보내 서버별 분배 결과와 응답 시간을 확인합니다. 여러 정책을 고르면 같은 질문으로 차례대로 비교합니다.</p>
+      {qless && <p className="console-notice">운영 로드밸런서를 쓰는 클러스터라 실제 사용자 요청 보호를 위해 최대 6건·동시 2건으로 제한하고, 정책은 운영 라우터 설정을 따릅니다.</p>}
+      <form className="console-form" onSubmit={async event => {
+        event.preventDefault()
+        const res = await action.run('run', () => call(`/clusters/${cluster.id}/loadtest`, {body: form}))
+        if (res) setJobId(res.job_id)
+      }}>
+        <div className="console-row">
+          <label>요청 수<input type="number" min="1" max="200" value={form.requests} onChange={e => setForm({...form, requests: Number(e.target.value)})}/></label>
+          <label>동시 요청<input type="number" min="1" max="32" value={form.concurrency} onChange={e => setForm({...form, concurrency: Number(e.target.value)})}/></label>
+        </div>
+        {!qless && <fieldset className="console-fieldset"><legend>비교할 분배 정책</legend>{Object.entries(me.policies).map(([key, label]) =>
+          <label key={key} className="console-check"><input type="checkbox" checked={form.policies.includes(key)} onChange={() => toggle(key)}/>{label}</label>)}</fieldset>}
+        <div className="console-actions"><button className="console-primary" disabled={running || Boolean(action.busy) || (!qless && !form.policies.length)}>{running ? '테스트 중…' : '분배 테스트 실행'}</button></div>
+      </form>
+      <Feedback action={action}/>
+    </section>
+    {running && <section className="routing-analysis-card" aria-live="polite"><p><Loader2 size={16} className="spin"/> 요청을 보내는 중입니다…</p></section>}
+    {job?.status === 'failed' && <section className="routing-analysis-card"><p className="console-error">테스트 실패: {job.result?.error}</p></section>}
+    {result?.policies && <section className="routing-analysis-card"><h3>결과 · 작업 #{job.id}</h3><LoadResult result={result}/></section>}
+  </NeedActive>
+}
+
+// ---------- playground ----------
+
+export function PlaygroundPage({cluster, me}) {
+  const action = useAction()
+  const [prompt, setPrompt] = useState(''), [policy, setPolicy] = useState(''), [result, setResult] = useState(null), [log, setLog] = useState([])
+  const load = () => cluster && call(`/clusters/${cluster.id}/requests`).then(setLog).catch(() => {})
+  useEffect(() => { load() }, [cluster?.id])
+  if (!cluster) return <NeedCluster cluster={cluster}/>
+  const qless = cluster.gateway_kind === 'qless'
+  return <NeedActive cluster={cluster}>
+    <section className="routing-analysis-card">
+      <h3>AI 요청 보내기</h3>
+      <p>질문을 입력하면 {cluster.lb || '로드밸런서'}가 분배 정책으로 GPU 서버를 고르고, 그 서버의 모델이 답합니다. 왜 그 서버를 골랐는지도 함께 보여 줍니다.</p>
+      <form className="console-form" onSubmit={async event => {
+        event.preventDefault()
+        const res = await action.run('send', () => call(`/clusters/${cluster.id}/chat`, {body: {prompt, policy: policy || undefined}}))
+        if (res) { setResult(res); load() }
+      }}>
+        <label>질문<textarea rows="3" value={prompt} maxLength={2000} required onChange={e => setPrompt(e.target.value)} placeholder="예: 로드밸런서는 왜 필요한가요? 짧게 답해줘."/></label>
+        <div className="console-actions">
+          {!qless && <label>이번 요청의 정책<select value={policy} onChange={e => setPolicy(e.target.value)}><option value="">클러스터 기본값 ({me.policies[cluster.policy]})</option>
+            {Object.entries(me.policies).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>}
+          <button className="console-primary" disabled={Boolean(action.busy) || !prompt.trim()}><Send size={15}/>{action.busy ? '처리 중…' : '보내기'}</button>
+        </div>
+      </form>
+      <Feedback action={action}/>
+    </section>
+    {result && <section className="routing-analysis-card" aria-live="polite">
+      <div className="console-heading"><h3>{result.server || '배정 서버 미확인'}에서 처리</h3>
+        <Chip kind={result.status === 'completed' ? 'ok' : 'bad'}>{result.status === 'completed' ? '완료' : '실패'}</Chip>{result.simulated && <Chip kind="muted">시뮬레이션 응답</Chip>}</div>
+      <dl className="console-dl">
+        <div><dt>선택 이유</dt><dd>{result.reason}</dd></div>
+        <div><dt>게이트웨이 대기</dt><dd>{ms(result.queue_ms)}</dd></div>
+        <div><dt>처리 시간</dt><dd>{ms(result.latency_ms)}</dd></div>
+        <div><dt>예상·실제 출력</dt><dd>{number(result.predicted_tokens)} / {number(result.output_tokens)} 토큰</dd></div>
+      </dl>
+      <p className="console-muted">{result.policy_label}</p>
+      {result.candidates?.length > 0 && <div className="routing-analysis-table console-table"><table aria-label="후보 서버 비교">
+        <thead><tr><th scope="col">후보 서버</th><th scope="col">처리 중</th><th scope="col">처리 속도</th><th scope="col">예상 완료</th><th scope="col">선택</th></tr></thead>
+        <tbody>{result.candidates.map(c => <tr key={c.server_id} className={c.server_id === result.server_id ? 'picked' : ''}><th scope="row">{c.server}</th><td>{c.inflight}건{c.full ? ' (가득 참)' : ''}</td><td>{number(c.tokens_per_second)} tok/s</td><td>{number(c.expected_seconds)}초</td><td>{c.server_id === result.server_id ? '✓' : ''}</td></tr>)}</tbody>
+      </table></div>}
+      <div className="console-answer">{result.answer}</div>
+    </section>}
+    {log.length > 0 && <section className="routing-analysis-card"><h3>최근 요청 기록</h3><div className="routing-analysis-table console-table"><table>
+      <thead><tr><th scope="col">시각</th><th scope="col">경로</th><th scope="col">서버</th><th scope="col">대기</th><th scope="col">처리</th><th scope="col">상태</th></tr></thead>
+      <tbody>{log.slice(0, 15).map(r => <tr key={r.id}><th scope="row">{when(r.created_at)}</th><td>{{playground: 'AI 요청', loadtest: '분배 테스트', deploy: '배포 테스트', rag: 'RAG'}[r.source] || r.source}</td>
+        <td>{r.server_name || '—'}{r.simulated ? <small>시뮬레이션</small> : null}</td><td>{ms(r.queue_ms)}</td><td>{ms(r.latency_ms)}</td><td>{r.status === 'completed' ? '완료' : '실패'}</td></tr>)}</tbody>
+    </table></div></section>}
+  </NeedActive>
+}
+
+// ---------- alerts ----------
+
+export function AlertsPage({refresh}) {
+  const action = useAction()
+  const [filter, setFilter] = useState('open'), [data, setData] = useState(null), [rules, setRules] = useState(null)
+  const load = () => call(`/alerts?status=${filter}`).then(setData).catch(e => action.setError(e.message))
+  useEffect(() => { load(); const timer = setInterval(load, 5000); return () => clearInterval(timer) }, [filter])
+  useEffect(() => { call('/alert-rules').then(setRules).catch(() => {}) }, [])
+  const act = async (id, verb) => { await action.run(verb + id, () => call(`/alerts/${id}/${verb}`, {method: 'POST'})); load(); refresh() }
+  return <>
+    <section className="routing-analysis-card">
+      <div className="console-heading"><div><h3>알림</h3><p>서버가 응답하지 않거나 지연·오류가 기준을 넘으면 페이지 상단 알림과 이 목록에 표시합니다.</p></div>
+        <div className="console-segment">{[['open', '처리 필요'], ['resolved', '해결됨'], ['all', '전체']].map(([key, label]) =>
+          <button key={key} type="button" aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>)}</div></div>
+      <Feedback action={action}/>
+      {data && (data.alerts.length ? <ul className="console-alerts">{data.alerts.map(a => <li key={a.id} className={a.read ? '' : 'unread'}>
+        <Chip kind={SEVERITY[a.severity]?.[1]}>{SEVERITY[a.severity]?.[0]}</Chip>
+        <div><strong>{a.title}</strong><p>{a.message}</p><small>{when(a.created_at)} · {a.cluster_name || '전체'}{a.server_name ? ` · ${a.server_name}` : ''} · {ALERT_STATUS[a.status]}{a.resolved_at ? ` · ${duration(a.resolved_at - a.created_at)} 뒤 해결` : ''}</small></div>
+        <div className="console-row-actions">
+          {a.status === 'open' && <button type="button" onClick={() => act(a.id, 'ack')}>확인</button>}
+          {a.status !== 'resolved' && <button type="button" onClick={() => act(a.id, 'resolve')}>해결 처리</button>}
+        </div>
+      </li>)}</ul> : <p className="console-muted">{filter === 'open' ? '처리할 알림이 없습니다.' : '알림이 없습니다.'}</p>)}
+    </section>
+    {rules && <section className="routing-analysis-card">
+      <h3>알림 규칙</h3>
+      <p>알림은 페이지 안에서만 표시합니다. 상태 확인 주기마다 모든 운영 중 클러스터를 점검합니다.</p>
+      <form className="console-form" onSubmit={event => {event.preventDefault(); action.run('rules', () => call('/alert-rules', {method: 'PUT', body: rules}), '알림 규칙을 저장했습니다.')}}>
+        <fieldset className="console-fieldset"><legend>알림 종류</legend>
+          {[['server_down', '서버·로드밸런서 응답 없음 (긴급)'], ['server_recovered', '서버 복구'], ['latency', '응답 지연 증가'], ['error_rate', '오류율 상승'], ['jobs', '설치·분배 테스트 완료']].map(([key, label]) =>
+            <label key={key} className="console-check"><input type="checkbox" checked={rules[key]} onChange={e => setRules({...rules, [key]: e.target.checked})}/>{label}</label>)}
+        </fieldset>
+        <div className="console-row">
+          <label>지연 기준 (최근 50건 P95, ms)<input type="number" min="200" max="300000" value={rules.latency_p95_ms} onChange={e => setRules({...rules, latency_p95_ms: Number(e.target.value)})}/></label>
+          <label>오류율 기준 (%)<input type="number" min="1" max="100" value={rules.error_rate_pct} onChange={e => setRules({...rules, error_rate_pct: Number(e.target.value)})}/></label>
+          <label>상태 확인 주기 (초)<input type="number" min="3" max="600" value={rules.health_interval_seconds} onChange={e => setRules({...rules, health_interval_seconds: Number(e.target.value)})}/></label>
+        </div>
+        <div className="console-actions"><button className="console-primary" disabled={Boolean(action.busy)}>규칙 저장</button></div>
+      </form>
+    </section>}
+  </>
+}
+
+// ---------- knowledge / RAG ----------
+
+export function KnowledgePage({clusters}) {
+  const action = useAction()
+  const [docs, setDocs] = useState(null), [form, setForm] = useState({title: '', source: '런북', body: ''}), [adding, setAdding] = useState(false)
+  const [question, setQuestion] = useState(''), [answer, setAnswer] = useState(null), [target, setTarget] = useState('')
+  const load = () => call('/documents').then(setDocs).catch(e => action.setError(e.message))
+  useEffect(() => { load() }, [])
+  const usable = clusters.filter(c => ['active', 'degraded'].includes(c.status) && (c.gateway_kind === 'qless' || c.servers.some(s => s.endpoint && s.install_state === 'ready')))
+  const examples = ['최근 어느 서버에서 대기 시간이 증가했나요?', 'GPU 메모리가 부족하면 어떻게 조치하나요?', 'ai1 장애 원인과 조치는?', '서버가 응답하지 않을 때 점검 순서는?']
+  async function ask(text) {
+    setQuestion(text)
+    const result = await action.run('ask', () => call('/rag/ask', {body: {question: text, cluster_id: target ? Number(target) : undefined}}))
+    if (result) setAnswer({...result, question: text})
+  }
+  async function readFile(event) {
+    const file = event.target.files?.[0]
+    if (!file) return
+    if (file.size > 200_000) { action.setError('파일은 200KB 이하 텍스트만 올릴 수 있습니다.'); return }
+    const text = await file.text()
+    setForm({title: file.name.replace(/\.[^.]+$/, ''), source: '업로드 파일', body: text}); setAdding(true)
+  }
+  const renderAnswer = text => text.split(/(\[\d+\])/).map((part, i) => /^\[\d+\]$/.test(part) ? <sup key={i} className="console-cite">{part}</sup> : part)
+  return <>
+    <section className="routing-analysis-card">
+      <h3>운영 도우미 (RAG)</h3>
+      <p>등록한 런북·장애 보고서·로그와 이 콘솔의 알림·요청 기록에서 관련 내용을 찾아 근거 번호와 함께 답합니다.</p>
+      <div className="console-suggestions">{examples.map(text => <button key={text} type="button" disabled={Boolean(action.busy)} onClick={() => ask(text)}>{text}</button>)}</div>
+      <form className="console-form" onSubmit={event => {event.preventDefault(); ask(question)}}>
+        <div className="console-row">
+          <label className="grow">질문<input value={question} maxLength={500} required onChange={e => setQuestion(e.target.value)} placeholder="예: 지난 장애에서 무엇을 바꿨나요?"/></label>
+          <label>답변 생성<select value={target} onChange={e => setTarget(e.target.value)}>
+            <option value="">근거 문장 발췌 (모델 없이)</option>
+            {usable.map(c => <option key={c.id} value={c.id}>{c.name}의 모델로 생성</option>)}</select></label>
+        </div>
+        {!usable.length && <small className="console-muted">실제 모델 엔드포인트가 있는 클러스터를 배포하면 그 클러스터의 로드밸런서를 거쳐 답변을 생성할 수 있습니다.</small>}
+        <div className="console-actions"><button className="console-primary" disabled={Boolean(action.busy) || question.trim().length < 2}><Send size={15}/>{action.busy === 'ask' ? '찾는 중…' : '질문하기'}</button></div>
+      </form>
+      <Feedback action={action}/>
+      {answer && <article className="console-rag" aria-live="polite">
+        <p className="console-muted">{answer.question} · {answer.mode === 'llm' ? `${answer.served_by.cluster} · ${answer.served_by.server} 모델이 생성` : answer.mode === 'extractive' ? '근거 문장 발췌' : '안내'}</p>
+        <div className="console-answer">{renderAnswer(answer.answer)}</div>
+        {answer.hits.length > 0 && <ol className="console-hits">{answer.hits.map((hit, i) => <li key={i}>
+          <strong>[{i + 1}] {hit.title}</strong> <small>{hit.source}{hit.sample ? ' · 샘플' : ''} · 관련도 {number(hit.score)}</small>
+          <p>{hit.text.length > 260 ? hit.text.slice(0, 260) + '…' : hit.text}</p></li>)}</ol>}
+      </article>}
+    </section>
+    <section className="routing-analysis-card">
+      <div className="console-heading"><div><h3>지식베이스 문서</h3><p>데이터가 없으면 샘플(런북, 장애 보고서, 주간 리포트, 로그)로 바로 써볼 수 있습니다.</p></div>
+        <div className="console-actions">
+          <button className="console-secondary" disabled={Boolean(action.busy)} onClick={async () => { await action.run('samples', () => call('/documents-samples', {method: 'POST'}), '샘플 문서 8개를 불러왔습니다.'); load() }}>샘플 데이터 불러오기</button>
+          <label className="console-secondary console-file"><Upload size={15}/>텍스트 파일<input type="file" accept=".txt,.md,.log,.csv" onChange={readFile}/></label>
+          <button className="console-primary" onClick={() => setAdding(x => !x)}><Plus size={15}/>직접 입력</button>
+        </div></div>
+      {adding && <form className="console-form" onSubmit={async event => {
+        event.preventDefault()
+        if (await action.run('add', () => call('/documents', {body: form}), '문서를 등록했습니다.')) { setForm({title: '', source: '런북', body: ''}); setAdding(false); load() }
+      }}>
+        <div className="console-row">
+          <label className="grow">제목<input value={form.title} maxLength={120} required onChange={e => setForm({...form, title: e.target.value})}/></label>
+          <label>종류<select value={form.source} onChange={e => setForm({...form, source: e.target.value})}>{['런북', '장애 보고서', '주간 리포트', '로그', '정책', '자산 정보', '업로드 파일', '직접 입력'].map(s => <option key={s}>{s}</option>)}</select></label>
+        </div>
+        <label>내용<textarea rows="8" value={form.body} minLength={10} maxLength={200000} required onChange={e => setForm({...form, body: e.target.value})}/></label>
+        <div className="console-actions"><button className="console-primary">등록</button><button type="button" className="console-ghost" onClick={() => setAdding(false)}>취소</button></div>
+      </form>}
+      {docs && <div className="routing-analysis-table console-table"><table>
+        <thead><tr><th scope="col">문서</th><th scope="col">종류</th><th scope="col">크기</th><th scope="col">관리</th></tr></thead>
+        <tbody>
+          {docs.live.map(d => <tr key={d.id}><th scope="row">{d.title}<small>운영 기록에서 자동 생성</small></th><td>{d.source}</td><td>{number(d.chars)}자</td><td>—</td></tr>)}
+          {docs.documents.map(d => <tr key={d.id}><th scope="row">{d.title}{d.sample ? <small>샘플</small> : null}</th><td>{d.source}</td><td>{number(d.chars)}자</td>
+            <td className="console-row-actions"><button type="button" className="danger" onClick={async () => { if (window.confirm(`'${d.title}' 문서를 삭제할까요?`)) { await action.run('del', () => call(`/documents/${d.id}`, {method: 'DELETE'})); load() } }}>삭제</button></td></tr>)}
+        </tbody></table>
+        {!docs.documents.length && !docs.live.length && <p className="console-muted">문서가 없습니다. 샘플 데이터를 불러오거나 문서를 등록해 주세요.</p>}
+      </div>}
+    </section>
+  </>
+}
+
+// ---------- report ----------
+
+function summarize(report) {
+  const servers = report.clusters.flatMap(c => c.servers.map(s => ({...s, cluster: c.name})))
+  const total = servers.reduce((sum, s) => sum + s.current.requests, 0)
+  const failed = servers.reduce((sum, s) => sum + s.current.failed, 0)
+  const incidents = report.clusters.flatMap(c => c.incidents.map(i => ({...i, cluster: c.name})))
+  const rising = servers.filter(s => s.current.p95_ms != null && s.previous.p95_ms != null && s.current.p95_ms > s.previous.p95_ms * 1.2)
+  const lines = [
+    `보고 기간 처리 요청 ${number(total)}건, 실패 ${number(failed)}건${total ? ` (성공률 ${number(100 - failed / total * 100)}%)` : ''}.`,
+    incidents.length ? `장애·이상 ${incidents.length}건 발생, 그중 해결 ${incidents.filter(i => i.status === 'resolved').length}건.` : '기준을 넘은 장애·이상은 없었습니다.',
+    rising.length ? `응답 시간 P95가 직전 기간보다 20% 이상 늘어난 서버: ${rising.map(s => `${s.cluster} ${s.server}(${ms(s.previous.p95_ms)} → ${ms(s.current.p95_ms)})`).join(', ')}.`
+      : '직전 기간 대비 응답 시간이 크게 늘어난 서버는 없습니다.',
+  ]
+  return {servers, total, failed, incidents, lines}
+}
+
+export function ReportPage() {
+  const action = useAction()
+  const [days, setDays] = useState(7), [report, setReport] = useState(null), [plan, setPlan] = useState('')
+  useEffect(() => { action.run('load', () => call(`/report?days=${days}`)).then(r => r && setReport(r)) }, [days])
+  const summary = useMemo(() => report && summarize(report), [report])
+  if (!report) return <section className="routing-analysis-card"><Feedback action={action}/><p className="console-muted">보고서를 만드는 중입니다…</p></section>
+  const p = report.profile
+  const missing = !p.company_name || !p.author_name || !p.author_title
+  return <>
+    <section className="routing-analysis-card console-no-print">
+      <div className="console-heading"><div><h3>운영 보고서</h3><p>회의·성과 보고용 문서입니다. 회사명·작성자·결재선은 ‘회사·보고서 정보’에서 바꿉니다.</p></div>
+        <div className="console-actions">
+          <div className="console-segment">{[[1, '일간'], [7, '주간'], [30, '월간']].map(([value, label]) => <button key={value} type="button" aria-pressed={days === value} onClick={() => setDays(value)}>{label}</button>)}</div>
+          <button className="console-primary" onClick={() => window.print()}><Printer size={15}/>인쇄·PDF 저장</button>
+        </div></div>
+      {missing && <p className="console-error">회사명·작성자·직책이 비어 있습니다. <button type="button" className="console-link" onClick={() => go('settings')}>회사·보고서 정보 입력</button></p>}
+      <label>조치 및 향후 계획 (보고서 5항에 들어갑니다)<textarea rows="3" value={plan} onChange={e => setPlan(e.target.value)} placeholder="예: ai1 메모리 설정 조정, 다음 주 GPU 서버 1대 증설 검토"/></label>
+    </section>
+    <article className="console-document" aria-label="운영 보고서 미리보기">
+      <header>
+        <div className="console-doc-brand">{p.logo_data_url && <img src={p.logo_data_url} alt=""/>}<div><strong>{p.company_name || '회사명 미입력'}</strong>{p.company_name_en && <small>{p.company_name_en}</small>}</div></div>
+        <div className="console-doc-meta"><span className="console-doc-class">{p.classification}</span><small>문서번호 {report.document_number}</small></div>
+      </header>
+      <h1>AI 서버 운영 {days === 1 ? '일간' : days === 7 ? '주간' : '월간'} 보고서</h1>
+      <div className="console-doc-top">
+        <table className="console-doc-info"><tbody>
+          <tr><th>보고일</th><td>{date(report.generated_at)}</td></tr>
+          <tr><th>보고 기간</th><td>{date(report.period.start)} ~ {date(report.period.end)}</td></tr>
+          <tr><th>작성 부서</th><td>{p.department || '—'}</td></tr>
+          <tr><th>작성자</th><td>{p.author_name || '—'} {p.author_title}</td></tr>
+          <tr><th>수신</th><td>{p.report_recipient || '—'}</td></tr>
+          <tr><th>연락처</th><td>{[p.author_email, p.author_phone].filter(Boolean).join(' · ') || '—'}</td></tr>
+        </tbody></table>
+        {p.approval_line.length > 0 && <table className="console-doc-approval" aria-label="결재란"><tbody>
+          <tr><th rowSpan="3" scope="row">결<br/>재</th>{p.approval_line.map((a, i) => <td key={i} className="role">{a.role}</td>)}</tr>
+          <tr>{p.approval_line.map((a, i) => <td key={i} className="sign"/>)}</tr>
+          <tr>{p.approval_line.map((a, i) => <td key={i} className="who">{a.name}{a.title ? <small>{a.title}</small> : null}</td>)}</tr>
+        </tbody></table>}
+      </div>
+      <h2>1. 요약</h2>
+      <ul>{summary.lines.map((line, i) => <li key={i}>{line}</li>)}</ul>
+      <h2>2. 클러스터 현황</h2>
+      <table className="console-doc-table"><thead><tr><th>클러스터</th><th>모델</th><th>분배 정책</th><th>로드밸런서</th><th>정상 서버</th></tr></thead>
+        <tbody>{report.clusters.map(c => <tr key={c.name}><td>{c.name}</td><td>{c.model}</td><td>{c.policy_label}</td><td>{c.lb || '—'}</td><td>{c.healthy_workers}/{c.workers}대</td></tr>)}</tbody></table>
+      <h2>3. 서버별 성능 변화</h2>
+      <table className="console-doc-table"><thead><tr><th>서버</th><th>GPU</th><th>요청 (직전→이번)</th><th>응답 P95 (직전→이번)</th><th>대기 P95</th><th>실패</th></tr></thead>
+        <tbody>{summary.servers.map(s => <tr key={`${s.cluster}-${s.server}`}><td>{s.cluster} · {s.server}</td><td>{s.gpu || '—'}</td>
+          <td>{number(s.previous.requests)} → {number(s.current.requests)}</td><td>{ms(s.previous.p95_ms)} → {ms(s.current.p95_ms)}</td><td>{ms(s.current.queue_p95_ms)}</td><td>{number(s.current.failed)}</td></tr>)}</tbody></table>
+      <h2>4. 장애·이상 발생 현황</h2>
+      {summary.incidents.length ? <table className="console-doc-table"><thead><tr><th>발생 시각</th><th>구분</th><th>대상</th><th>내용</th><th>지속</th><th>상태</th></tr></thead>
+        <tbody>{summary.incidents.map(i => <tr key={i.id}><td>{when(i.created_at)}</td><td>{SEVERITY[i.severity]?.[0]}</td><td>{i.cluster}{i.server_name ? ` · ${i.server_name}` : ''}</td><td>{i.title}</td><td>{duration(i.duration_seconds)}</td><td>{ALERT_STATUS[i.status]}</td></tr>)}</tbody></table>
+        : <p>보고 기간 중 기준을 넘은 장애·이상이 없습니다.</p>}
+      <h2>5. 조치 및 향후 계획</h2>
+      <p className="console-doc-plan">{plan || '작성된 계획이 없습니다.'}</p>
+      <footer><span>{p.footer_note || `${p.company_name || ''} · 본 문서는 QLess 콘솔의 운영 기록으로 자동 작성되었습니다.`}</span><span>{p.classification}</span></footer>
+    </article>
+  </>
+}
+
+// ---------- settings ----------
+
+export function SettingsPage({me, refresh}) {
+  const action = useAction()
+  const [profile, setProfile] = useState(null)
+  useEffect(() => { call('/profile').then(setProfile).catch(e => action.setError(e.message)) }, [])
+  if (!profile) return <section className="routing-analysis-card"><Feedback action={action}/><p className="console-muted">불러오는 중…</p></section>
+  const set = key => event => setProfile({...profile, [key]: event.target.value})
+  const field = (key, label, props = {}) => <label>{label}<input value={profile[key]} onChange={set(key)} {...props}/></label>
+  const approvals = profile.approval_line
+  const setApproval = (index, key, value) => setProfile({...profile, approval_line: approvals.map((a, i) => i === index ? {...a, [key]: value} : a)})
+  async function logo(event) {
+    const file = event.target.files?.[0]
+    if (!file) return
+    if (file.size > 200_000) { action.setError('로고는 200KB 이하 이미지로 올려 주세요.'); return }
+    const reader = new FileReader()
+    reader.onload = () => setProfile(previous => ({...previous, logo_data_url: reader.result}))
+    reader.readAsDataURL(file)
+  }
+  return <section className="routing-analysis-card">
+    <h3>회사·보고서 정보</h3>
+    <p>운영 보고서 머리글·작성자·결재란에 들어갑니다. 실제 회사 문서처럼 표시할 정보를 입력해 주세요.</p>
+    <form className="console-form" onSubmit={async event => {event.preventDefault(); if (await action.run('save', () => call('/profile', {method: 'PUT', body: profile}), '저장했습니다. 운영 보고서에 바로 반영됩니다.')) refresh()}}>
+      <fieldset className="console-fieldset"><legend>회사</legend>
+        <div className="console-row">{field('company_name', '회사명', {maxLength: 80, required: true})}{field('company_name_en', '영문 회사명', {maxLength: 80})}{field('department', '작성 부서', {maxLength: 60, placeholder: '예: 인프라운영팀'})}</div>
+        <div className="console-row console-logo">
+          <label>회사 로고 (200KB 이하)<input type="file" accept="image/png,image/jpeg,image/svg+xml,image/webp" onChange={logo}/></label>
+          {profile.logo_data_url && <><img src={profile.logo_data_url} alt="등록된 로고"/><button type="button" className="console-ghost" onClick={() => setProfile({...profile, logo_data_url: ''})}>로고 삭제</button></>}
+        </div>
+      </fieldset>
+      <fieldset className="console-fieldset"><legend>작성자</legend>
+        <div className="console-row">{field('author_name', '이름', {maxLength: 40, required: true})}{field('author_title', '직책', {maxLength: 40, required: true, placeholder: '예: 선임 매니저'})}</div>
+        <div className="console-row">{field('author_email', '이메일', {type: 'email', maxLength: 120})}{field('author_phone', '연락처', {maxLength: 30, placeholder: '02-000-0000'})}</div>
+      </fieldset>
+      <fieldset className="console-fieldset"><legend>문서 서식</legend>
+        <div className="console-row">
+          {field('report_recipient', '수신', {maxLength: 80, placeholder: '예: 인프라본부장'})}
+          {field('document_prefix', '문서번호 접두어', {maxLength: 20})}
+          <label>보안 등급<select value={profile.classification} onChange={set('classification')}>{['공개', '사내 한정', '대외비', '기밀'].map(x => <option key={x}>{x}</option>)}</select></label>
+        </div>
+        {field('footer_note', '하단 문구', {maxLength: 200, placeholder: '예: 본 문서는 사내 한정 자료로 외부 반출을 금합니다.'})}
+      </fieldset>
+      <fieldset className="console-fieldset"><legend>결재선 (최대 5단계)</legend>
+        {approvals.map((a, i) => <div className="console-row" key={i}>
+          <label>단계<input value={a.role} maxLength={20} required onChange={e => setApproval(i, 'role', e.target.value)} placeholder="담당·검토·승인"/></label>
+          <label>이름<input value={a.name} maxLength={30} onChange={e => setApproval(i, 'name', e.target.value)}/></label>
+          <label>직책<input value={a.title} maxLength={30} onChange={e => setApproval(i, 'title', e.target.value)}/></label>
+          <button type="button" className="console-ghost" aria-label={`${i + 1}단계 삭제`} onClick={() => setProfile({...profile, approval_line: approvals.filter((_, j) => j !== i)})}><Trash2 size={15}/></button>
+        </div>)}
+        {approvals.length < 5 && <button type="button" className="console-secondary" onClick={() => setProfile({...profile, approval_line: [...approvals, {role: ['담당', '검토', '승인', '전결', '참조'][approvals.length], name: approvals.length ? '' : profile.author_name, title: approvals.length ? '' : profile.author_title}]})}><Plus size={15}/>결재 단계 추가</button>}
+      </fieldset>
+      <div className="console-actions"><button className="console-primary" disabled={Boolean(action.busy)}>{action.busy ? '저장 중…' : '저장'}</button><button type="button" className="console-secondary" onClick={() => go('report')}>보고서 미리보기</button></div>
+      <Feedback action={action}/>
+    </form>
+    <p className="console-muted">계정: {me.user.email} · 역할 {me.user.role === 'owner' ? '소유자' : me.user.role}</p>
+  </section>
+}
