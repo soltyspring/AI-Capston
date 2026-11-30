@@ -4,9 +4,18 @@ import gzip
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import sqlite3
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
+import time
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from backend.monitoring_logs import import_logs
 
 TABLES = {
     'real_requests': ('received_at REAL, server_id TEXT, status TEXT, failure_reason TEXT, '
@@ -91,11 +100,56 @@ def sync(host, identity, destination):
     return totals
 
 
+def ssh_log_target(value):
+    server, separator, host = value.partition('=')
+    if not separator or not re.fullmatch(r'[\w.-]{1,80}', server) or not re.fullmatch(r'[\w@.:-]{1,160}', host) or host.startswith('-'):
+        raise argparse.ArgumentTypeError('expected monitoring-server=ssh-user@ssh-host')
+    return server, host
+
+
+def sync_logs(targets, units, files, identity, index, days):
+    count = 0
+    since = int(time.time())-days*86400
+    index.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=index.parent) as temp:
+        output = Path(temp)/'server-logs.jsonl'
+        for server, host in targets:
+            commands = []
+            if units:
+                journal = ['journalctl', '--no-pager', '-o', 'json', '--since', f'@{since}', '-n', '25000']
+                for unit in units:
+                    journal.extend(['-u', unit])
+                commands.append(journal)
+            commands.extend(['tail', '-n', '25000', '--', filename] for filename in files)
+            for command in commands:
+                with output.open('wb') as stream:
+                    subprocess.run(['ssh', '-T', '-i', str(identity.expanduser()), '-o', 'BatchMode=yes',
+                                    '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8', '--', host,
+                                    shlex.join(command)], stdout=stream, check=True, timeout=180)
+                with output.open(encoding='utf-8-sig') as stream:
+                    count += import_logs(index, stream, server, since=since)
+    return count
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', required=True)
     parser.add_argument('--identity', type=Path, required=True)
     parser.add_argument('--destination', type=Path,
                         default=Path.home()/'.local/share/aicap/data/qless-ops-snapshot.sqlite3')
+    parser.add_argument('--log-target', action='append', type=ssh_log_target, default=[], metavar='SERVER=SSH_HOST')
+    parser.add_argument('--log-unit', action='append', default=[], help='systemd unit read on each log target')
+    parser.add_argument('--log-file', action='append', default=[], help='remote timestamped JSONL file on each log target')
+    parser.add_argument('--log-days', type=int, default=30)
+    parser.add_argument('--log-index', type=Path, default=None)
     args = parser.parse_args()
-    print(json.dumps(sync(args.host, args.identity, args.destination)))
+    if (args.log_unit or args.log_file) and not args.log_target:
+        parser.error('--log-unit and --log-file require --log-target')
+    if not 1 <= args.log_days <= 90:
+        parser.error('--log-days must be between 1 and 90')
+    totals = sync(args.host, args.identity, args.destination)
+    if args.log_target:
+        units = args.log_unit or ([] if args.log_file else ['round-balancer.service', 'vllm.service'])
+        index = args.log_index or Path(os.environ.get('AICAP_LOG_INDEX', str(args.destination.parent/'server-logs.sqlite3')))
+        totals['logs_imported'] = sync_logs(args.log_target, units, args.log_file, args.identity, index.expanduser(), args.log_days)
+    print(json.dumps(totals))
