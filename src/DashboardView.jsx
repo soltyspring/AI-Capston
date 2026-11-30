@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Activity, Clock3, Database, GitBranch, LayoutDashboard, Menu, Send, Server, Terminal, Zap } from 'lucide-react'
+import { Activity, Boxes, Clock3, Database, GitBranch, LayoutDashboard, Menu, Send, Server, Terminal, Zap } from 'lucide-react'
 import RequestParticle from './RequestParticle.jsx'
 import { FlowMessages, NarrationControls } from './FlowNarration.jsx'
 import RequestStory from './RequestStory.jsx'
@@ -26,6 +26,7 @@ export function DashboardShell({ onNavigate, children }) {
       </nav>
       <nav className="analysis-nav" aria-label="분석 메뉴">
         <a href="#analysis" className={active === '#analysis' ? 'active' : ''} aria-current={active === '#analysis' ? 'page' : undefined} onClick={() => {setMenu(false); onNavigate('#analysis')}}><Activity size={18}/>상세 분석</a>
+        <a href="#console/overview" className={active.startsWith('#console') ? 'active' : ''} aria-current={active.startsWith('#console') ? 'page' : undefined} onClick={() => {setMenu(false); onNavigate('#console/overview')}}><Boxes size={18}/>솔루션 콘솔</a>
       </nav>
     </aside>
     <main className="simulation-app" id="overview"><header>

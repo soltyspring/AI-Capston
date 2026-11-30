@@ -5,6 +5,8 @@ import ResearchGuide from './ResearchGuide.jsx'
 import ActualDashboard from './ActualDashboard.jsx'
 import RoutingAnalysis from './RoutingAnalysis.jsx'
 
+const ConsoleApp = React.lazy(() => import('./console/ConsoleApp.jsx'))
+
 const number = value => Number(value).toLocaleString()
 // Vite's base is '/' locally and '/aicap/' for the path-based public deployment.
 const API_BASE = `${import.meta.env.BASE_URL}api`
@@ -40,7 +42,7 @@ function VirtualStatusTable() {
 }
 
 export default function SimulatorApp() {
-  const [page,setPage]=useState(() => window.location.hash === '#analysis' ? 3 : 1)
+  const [page,setPage]=useState(() => window.location.hash === '#analysis' ? 3 : window.location.hash.startsWith('#console') ? 4 : 1)
   const pageRef=useRef(page)
   pageRef.current=page
   const [state, setState] = useState(null)
@@ -58,6 +60,16 @@ export default function SimulatorApp() {
   }, [])
   useEffect(() => {
     if (!destination?.id) return
+    const isConsole = destination.id.startsWith('console')
+    if (isConsole) {
+      if (page !== 4) setPage(4)
+      setDestination(null)
+      return
+    }
+    if (page === 4) {
+      setPage(destination.id === 'analysis' ? 3 : 1)
+      return
+    }
     if (destination.id === 'analysis' && page !== 3) {
       setPage(3)
       return
@@ -175,8 +187,9 @@ export default function SimulatorApp() {
     </div>
     {page===2 && <div className="content"><ActualDashboard/></div>}
     {page===3 && <div className="content"><RoutingAnalysis/></div>}
+    {page===4 && <div className="content"><React.Suspense fallback={<p>콘솔을 불러오는 중입니다…</p>}><ConsoleApp/></React.Suspense></div>}
     <nav className="page-switch" aria-label="화면 선택">{[1,2].map(number => <button key={number} aria-pressed={page===number} onClick={()=>{
-      if (page===3) {
+      if (page===3 || page===4) {
         window.history.pushState(null,'',window.location.pathname+window.location.search)
         window.dispatchEvent(new Event('hashchange'))
       }
