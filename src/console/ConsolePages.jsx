@@ -60,8 +60,8 @@ export function OverviewPage({me, clusters, setClusterId, refresh}) {
       <h3>클러스터 만들기</h3>
       <p>클러스터는 로드밸런서 1대와 그 아래 GPU 서버들로 구성됩니다. 만든 뒤에도 서버를 자유롭게 추가·삭제할 수 있습니다.</p>
       <div className="console-cards three">
-        <article><h4>QLess 운영 클러스터</h4><p>우리 서버(ai·ai1·ai2)와 운영 로드밸런서를 불러옵니다. 모델이 이미 설치되어 있어 설치 단계는 건너뛰거나 시연만 합니다.</p>
-          <button className="console-primary" disabled={Boolean(action.busy)} onClick={() => create('qless')}>{action.busy === 'qless' ? '불러오는 중…' : '불러오기'}</button></article>
+        {me.qless_preset && <article><h4>QLess 운영 클러스터</h4><p>우리 서버(ai·ai1·ai2)와 운영 로드밸런서를 불러옵니다. 모델이 이미 설치되어 있어 설치 단계는 건너뛰거나 시연만 합니다.</p>
+          <button className="console-primary" disabled={Boolean(action.busy) || !['owner', 'admin'].includes(me.user.role)} onClick={() => create('qless')}>{action.busy === 'qless' ? '불러오는 중…' : '불러오기'}</button></article>}
         <article><h4>데모 클러스터</h4><p>A100 1대·L4 2대 가상 서버로 설치부터 분배 테스트까지 바로 체험합니다. 실제 서버에는 명령을 보내지 않습니다.</p>
           <button className="console-secondary" disabled={Boolean(action.busy)} onClick={() => create('demo')}>{action.busy === 'demo' ? '만드는 중…' : '데모 만들기'}</button></article>
         <article><h4>빈 클러스터</h4><p>우리 회사 서버를 직접 등록합니다. 로드밸런서를 지정하고 GPU 서버를 추가해 주세요.</p>
@@ -88,9 +88,21 @@ export function OverviewPage({me, clusters, setClusterId, refresh}) {
 
 // ---------- clusters & servers ----------
 
-const emptyServer = {name: '', role: 'worker', host: '', ssh_port: 22, ssh_user: 'ubuntu', gpu: 'A10G', gpu_count: 1, weight: 1, endpoint: '', preinstalled: false}
+function Metrics({server}) {
+  if (server.role === 'lb') return server.running != null ? <span>처리 중 {number(server.running)}건</span> : '—'
+  if (server.metrics_at == null) return <small>{server.endpoint ? '수집 대기' : '시뮬레이션'}</small>
+  const stale = Date.now() / 1000 - server.metrics_at > 60
+  return <div className={`console-metrics ${stale ? 'stale' : ''}`}>
+    <span>GPU {server.gpu_util == null ? '—' : `${number(server.gpu_util)}%`}</span>
+    <span title="vLLM이 시작할 때 모델과 KV 캐시용으로 미리 잡아 둔 메모리입니다. 요청이 없어도 높게 보입니다.">메모리 {server.gpu_mem_pct == null ? '—' : `${number(server.gpu_mem_pct)}%`} · 사전 할당</span>
+    <span>대기 {server.waiting == null ? '—' : number(server.waiting)} · 실행 {server.running == null ? '—' : number(server.running)}</span>
+    <small>{stale ? '마지막 수집 ' : ''}{when(server.metrics_at)}</small>
+  </div>
+}
 
-function ServerForm({initial, me, onSubmit, onCancel, submitLabel, lockRole}) {
+const emptyServer = {name: '', role: 'worker', host: '', ssh_port: 22, ssh_user: 'ubuntu', gpu: 'A10G', gpu_count: 1, weight: 1, endpoint: '', preinstalled: false, ssh_key_id: null}
+
+function ServerForm({initial, me, keys = [], onSubmit, onCancel, submitLabel, lockRole}) {
   const [form, setForm] = useState(initial)
   const set = (key, cast = value => value) => event => setForm(previous => ({...previous, [key]: cast(event.target.type === 'checkbox' ? event.target.checked : event.target.value)}))
   return <form className="console-form console-server-form" onSubmit={event => {event.preventDefault(); onSubmit(form)}}>
@@ -110,6 +122,9 @@ function ServerForm({initial, me, onSubmit, onCancel, submitLabel, lockRole}) {
     </div>
     {form.role === 'worker' && <label>모델 엔드포인트 (선택)<input value={form.endpoint} onChange={set('endpoint')} maxLength={200} placeholder="http://10.0.1.21:8000 · 비우면 GPU 성능 기반 시뮬레이션"/>
       <small>vLLM·llama.cpp 등 OpenAI 호환 주소를 넣으면 실제 요청을 보냅니다.</small></label>}
+    <label>실제 설치용 SSH 키<select value={form.ssh_key_id ?? ''} onChange={e => setForm(previous => ({...previous, ssh_key_id: e.target.value ? Number(e.target.value) : null}))}>
+      <option value="">지정 안 함 (시연 설치만)</option>{keys.map(k => <option key={k.id} value={k.id}>{k.name} · {k.fingerprint.slice(0, 20)}…</option>)}</select>
+      {!keys.length && <small>‘연동·알림 채널’에서 SSH 키를 먼저 만들 수 있습니다.</small>}</label>
     <label className="console-check"><input type="checkbox" checked={form.preinstalled} onChange={set('preinstalled')}/>모델·게이트웨이가 이미 설치된 서버 (설치 단계를 건너뜀)</label>
     <div className="console-actions"><button className="console-primary">{submitLabel}</button>{onCancel && <button type="button" className="console-ghost" onClick={onCancel}>취소</button>}</div>
   </form>
@@ -118,7 +133,9 @@ function ServerForm({initial, me, onSubmit, onCancel, submitLabel, lockRole}) {
 export function ClustersPage({me, cluster, refresh, setClusterId}) {
   const action = useAction()
   const [adding, setAdding] = useState(false), [editing, setEditing] = useState(null)
-  const [settings, setSettings] = useState(null)
+  const [settings, setSettings] = useState(null), [keys, setKeys] = useState([])
+  const admin = ['owner', 'admin'].includes(me.user.role), operator = admin || me.user.role === 'operator'
+  useEffect(() => { if (admin) call('/ssh-keys').then(setKeys).catch(() => {}) }, [admin])
   useEffect(() => { if (cluster) setSettings({name: cluster.name, model: cluster.model, policy: cluster.policy, max_per_server: cluster.max_per_server}) }, [cluster?.id, cluster?.name, cluster?.model, cluster?.policy, cluster?.max_per_server])
   if (!cluster || !settings) return <NeedCluster cluster={cluster}/>
   const qless = cluster.gateway_kind === 'qless'
@@ -126,10 +143,10 @@ export function ClustersPage({me, cluster, refresh, setClusterId}) {
   return <>
     <section className="routing-analysis-card">
       <div className="console-heading"><div><h3>{cluster.name}</h3><p>{CLUSTER[cluster.status]} · 로드밸런서 {cluster.lb || '미지정'} · GPU 서버 {cluster.workers}대</p></div>
-        <button className="console-danger" disabled={Boolean(action.busy)} onClick={async () => {
+        {admin && <button className="console-danger" disabled={Boolean(action.busy)} onClick={async () => {
           if (!window.confirm(`${cluster.name} 클러스터와 서버·요청·알림 기록을 모두 삭제합니다. 되돌릴 수 없습니다. 계속할까요?`)) return
           if (await mutate('delete-cluster', () => call(`/clusters/${cluster.id}`, {method: 'DELETE'}))) setClusterId(null)
-        }}><Trash2 size={15}/>클러스터 삭제</button></div>
+        }}><Trash2 size={15}/>클러스터 삭제</button>}</div>
       {qless && <p className="console-notice">QLess 운영 로드밸런서({cluster.gateway_url})와 연결된 클러스터입니다. 요청 분배는 운영 라우터가 실제 GPU 상태로 결정하고, 상태 감시는 운영 상태 API를 사용합니다.</p>}
       <form className="console-form" onSubmit={event => {event.preventDefault(); mutate('settings', () => call(`/clusters/${cluster.id}`, {method: 'PATCH', body: settings}), '클러스터 설정을 저장했습니다. 설치·배포를 다시 실행하면 로드밸런서에 반영됩니다.')}}>
         <div className="console-row">
@@ -142,39 +159,40 @@ export function ClustersPage({me, cluster, refresh, setClusterId}) {
             {Object.entries(me.policies).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
           <label>서버당 동시 처리 수<input type="number" min="1" max="64" value={settings.max_per_server} onChange={e => setSettings({...settings, max_per_server: Number(e.target.value)})}/></label>
         </div>
-        <div className="console-actions"><button className="console-primary" disabled={Boolean(action.busy)}>{action.busy === 'settings' ? '저장 중…' : '설정 저장'}</button></div>
+        <div className="console-actions"><button className="console-primary" disabled={Boolean(action.busy) || !admin}>{action.busy === 'settings' ? '저장 중…' : '설정 저장'}</button>{!admin && <small className="console-muted">설정 변경은 관리자 이상만 할 수 있습니다.</small>}</div>
       </form>
       <Feedback action={action}/>
     </section>
     <section className="routing-analysis-card">
       <div className="console-heading"><div><h3>서버</h3><p>로드밸런서 1대와 그 아래 GPU 서버를 관리합니다. 서버를 추가하면 설치·배포에서 설치 과정을 진행합니다.</p></div>
-        <button className="console-primary" onClick={() => {setAdding(x => !x); setEditing(null)}}><Plus size={15}/>서버 추가</button></div>
-      {adding && <ServerForm me={me} initial={{...emptyServer, role: cluster.lb ? 'worker' : 'lb'}} submitLabel="등록"
+        {admin && <button className="console-primary" onClick={() => {setAdding(x => !x); setEditing(null)}}><Plus size={15}/>서버 추가</button>}</div>
+      {adding && <ServerForm me={me} keys={keys} initial={{...emptyServer, role: cluster.lb ? 'worker' : 'lb'}} submitLabel="등록"
         onCancel={() => setAdding(false)}
         onSubmit={async form => { if (await mutate('add', () => call(`/clusters/${cluster.id}/servers`, {body: form}), `${form.name} 서버를 등록했습니다.`)) setAdding(false) }}/>}
       <div className="routing-analysis-table console-table"><table>
-        <thead><tr><th scope="col">서버</th><th scope="col">역할</th><th scope="col">주소</th><th scope="col">GPU</th><th scope="col">설치</th><th scope="col">상태</th><th scope="col">관리</th></tr></thead>
+        <thead><tr><th scope="col">서버</th><th scope="col">역할</th><th scope="col">주소</th><th scope="col">GPU</th><th scope="col">실시간 지표</th><th scope="col">설치</th><th scope="col">상태</th><th scope="col">관리</th></tr></thead>
         <tbody>{cluster.servers.map(s => <React.Fragment key={s.id}><tr>
           <th scope="row">{s.name}{s.endpoint && <small>실제 엔드포인트</small>}</th>
           <td>{s.role === 'lb' ? <Chip kind="info">로드밸런서</Chip> : `가중치 ${number(s.weight)}`}</td>
           <td>{s.ssh_user}@{s.host}:{s.ssh_port}</td>
           <td>{s.role === 'worker' ? `${s.gpu || '—'} × ${s.gpu_count}` : '—'}{s.tokens_per_second && <small>{number(s.tokens_per_second)} tok/s</small>}</td>
-          <td>{INSTALL[s.install_state] || s.install_state}{s.preinstalled ? <small>사전 설치</small> : null}</td>
+          <td><Metrics server={s}/></td>
+          <td className="console-nowrap">{INSTALL[s.install_state] || s.install_state}{s.preinstalled ? <small>사전 설치</small> : null}{s.ssh_key_id ? <small>SSH 키 지정됨</small> : null}{s.host_fingerprint ? <small title={s.host_fingerprint}>호스트 키 기록됨</small> : null}</td>
           <td><Chip kind={HEALTH[s.health]?.[1]}>{HEALTH[s.health]?.[0]}</Chip>{s.fault ? <small>장애 주입 중</small> : s.health_detail && <small>{s.health_detail}</small>}</td>
           <td className="console-row-actions">
-            <button type="button" onClick={() => {setEditing(editing === s.id ? null : s.id); setAdding(false)}}>수정</button>
-            {s.role === 'worker' && <button type="button" onClick={() => mutate('lb', () => call(`/clusters/${cluster.id}`, {method: 'PATCH', body: {lb_server_id: s.id}}), `${s.name}을(를) 로드밸런서로 지정했습니다.`)}>LB로 지정</button>}
-            <button type="button" onClick={() => mutate('fault', () => call(`/servers/${s.id}/fault`, {body: {on: !s.fault}}), s.fault ? '장애 주입을 해제했습니다. 다음 상태 확인에서 복구됩니다.' : '장애를 주입했습니다. 다음 상태 확인에서 알림이 옵니다.')}>{s.fault ? '장애 해제' : '장애 주입'}</button>
-            <button type="button" className="danger" onClick={() => {
+            {admin && <button type="button" onClick={() => {setEditing(editing === s.id ? null : s.id); setAdding(false)}}>수정</button>}
+            {admin && s.role === 'worker' && <button type="button" onClick={() => mutate('lb', () => call(`/clusters/${cluster.id}`, {method: 'PATCH', body: {lb_server_id: s.id}}), `${s.name}을(를) 로드밸런서로 지정했습니다.`)}>LB로 지정</button>}
+            {operator && <button type="button" onClick={() => mutate('fault', () => call(`/servers/${s.id}/fault`, {body: {on: !s.fault}}), s.fault ? '장애 주입을 해제했습니다. 다음 상태 확인에서 복구됩니다.' : '장애를 주입했습니다. 다음 상태 확인에서 알림이 옵니다.')}>{s.fault ? '장애 해제' : '장애 주입'}</button>}
+            {admin && <button type="button" className="danger" onClick={() => {
               if (window.confirm(`${s.name} 서버를 클러스터에서 삭제할까요? 설치된 프로그램은 서버에 남고, 분배 대상에서만 빠집니다.`))
                 mutate('delete', () => call(`/servers/${s.id}`, {method: 'DELETE'}), `${s.name} 서버를 삭제했습니다.`)
-            }}>삭제</button>
+            }}>삭제</button>}
           </td></tr>
-          {editing === s.id && <tr><td colSpan="7"><ServerForm me={me} lockRole initial={{...emptyServer, ...s, gpu: s.gpu || 'A10G', endpoint: s.endpoint || '', preinstalled: Boolean(s.preinstalled)}} submitLabel="저장"
+          {editing === s.id && <tr><td colSpan="8"><ServerForm me={me} keys={keys} lockRole initial={{...emptyServer, ...s, gpu: s.gpu || 'A10G', endpoint: s.endpoint || '', preinstalled: Boolean(s.preinstalled)}} submitLabel="저장"
             onCancel={() => setEditing(null)}
             onSubmit={async form => {
-              const {name, host, ssh_port, ssh_user, gpu, gpu_count, weight, endpoint, preinstalled} = form
-              if (await mutate('edit', () => call(`/servers/${s.id}`, {method: 'PATCH', body: {name, host, ssh_port, ssh_user, gpu, gpu_count, weight, endpoint, preinstalled}}), '서버 정보를 저장했습니다.')) setEditing(null)
+              const {name, host, ssh_port, ssh_user, gpu, gpu_count, weight, endpoint, preinstalled, ssh_key_id} = form
+              if (await mutate('edit', () => call(`/servers/${s.id}`, {method: 'PATCH', body: {name, host, ssh_port, ssh_user, gpu, gpu_count, weight, endpoint, preinstalled, ssh_key_id}}), '서버 정보를 저장했습니다.')) setEditing(null)
             }}/></td></tr>}
         </React.Fragment>)}</tbody>
       </table></div>
@@ -200,7 +218,7 @@ function useJob(jobId, onFinish) {
         const data = await call(`/jobs/${jobId}`)
         if (!alive) return
         setJob(data)
-        if (['succeeded', 'failed'].includes(data.status)) { finish.current?.(data); return }
+        if (['succeeded', 'failed', 'cancelled'].includes(data.status)) { finish.current?.(data); return }
       } catch { /* retry */ }
       if (alive) timer = setTimeout(poll, 700)
     }
@@ -210,9 +228,46 @@ function useJob(jobId, onFinish) {
   return job
 }
 
+function LogTerminal({jobId, live}) {
+  const [lines, setLines] = useState([]), [filter, setFilter] = useState(''), [follow, setFollow] = useState(true)
+  const box = useRef(null), last = useRef(0)
+  useEffect(() => { setLines([]); last.current = 0 }, [jobId])
+  useEffect(() => {
+    if (!jobId) return
+    let alive = true, timer
+    async function poll() {
+      try {
+        const data = await call(`/jobs/${jobId}/logs?after=${last.current}`)
+        if (!alive) return
+        if (data.lines.length) { last.current = data.last; setLines(previous => [...previous, ...data.lines].slice(-3000)) }
+        if (data.lines.length === 800 || live) timer = setTimeout(poll, data.lines.length === 800 ? 50 : 800)
+      } catch { if (alive) timer = setTimeout(poll, 2000) }
+    }
+    poll()
+    return () => { alive = false; clearTimeout(timer) }
+  }, [jobId, live])
+  useEffect(() => { if (follow && box.current) box.current.scrollTop = box.current.scrollHeight }, [lines, follow])
+  const servers = [...new Set(lines.map(l => l.server).filter(Boolean))]
+  const shown = filter ? lines.filter(l => l.server === filter) : lines
+  return <div className="console-terminal-wrap">
+    <div className="console-heading"><strong>실시간 로그 {live && <Loader2 size={14} className="spin" aria-hidden="true"/>}</strong>
+      <div className="console-actions">
+        <label>서버<select value={filter} onChange={e => setFilter(e.target.value)}><option value="">전체</option>{servers.map(s => <option key={s}>{s}</option>)}</select></label>
+        <label className="console-check"><input type="checkbox" checked={follow} onChange={e => setFollow(e.target.checked)}/>자동 스크롤</label>
+      </div></div>
+    <div ref={box} className="console-terminal" role="log" aria-live="off" tabIndex={0} aria-label="설치 로그">
+      {shown.length ? shown.map(l => <div key={l.id} className={l.stream}><time>{new Date(l.at * 1000).toLocaleTimeString('ko-KR', {hour12: false})}</time><b>{l.server}</b><span>{l.line}</span></div>)
+        : <p>아직 로그가 없습니다.</p>}
+    </div>
+  </div>
+}
+
 export function DeployPage({cluster, refresh, me}) {
   const action = useAction()
-  const [demonstrate, setDemonstrate] = useState(true), [jobId, setJobId] = useState(null), [history, setHistory] = useState([])
+  const [demonstrate, setDemonstrate] = useState(true), [real, setReal] = useState(false), [jobId, setJobId] = useState(null), [history, setHistory] = useState([])
+  const admin = ['owner', 'admin'].includes(me.user.role), operator = admin || me.user.role === 'operator'
+  const canReal = admin && me.ssh_enabled && cluster?.gateway_kind !== 'qless'
+  const missingKeys = (cluster?.servers || []).filter(s => !s.ssh_key_id).map(s => s.name)
   const job = useJob(jobId, refresh)
   useEffect(() => {
     if (!cluster) return
@@ -235,22 +290,32 @@ export function DeployPage({cluster, refresh, me}) {
       <h3>설치·배포</h3>
       <p>GPU 서버에 런타임과 모델({cluster.model})을 설치하고, 로드밸런서에 게이트웨이와 서버 목록을 반영한 뒤 분배 테스트까지 진행합니다.</p>
       <ul className="console-bullets">
-        <li>사전 설치 서버(우리 서버)는 설치 단계를 건너뜁니다. ‘설치 과정 보여주기’를 켜면 단계를 순서대로 보여 주되 실제 명령은 실행하지 않습니다.</li>
-        <li>{me.ssh_enabled ? 'SSH 실행이 켜져 있어 새 서버에는 실제 명령을 보냅니다.' : '현재는 시연 실행기입니다. 새 서버에도 명령을 보내지 않고 설치 명령과 순서만 보여 줍니다. 실제 설치는 AICAP_CONSOLE_SSH=1 로 켭니다.'}</li>
-        <li>모델 엔드포인트가 등록된 서버는 응답 확인 단계에서 실제로 접속해 확인합니다.</li>
+        <li><b>시연 설치</b>: 단계와 명령을 순서대로 보여 주되 서버에는 보내지 않습니다. 우리 서버(사전 설치)는 설치 단계를 건너뜁니다.</li>
+        <li><b>실제 설치</b>: 등록한 SSH 키로 서버에 접속해 vLLM·모델·QLess 게이트웨이를 설치하고 서비스로 띄웁니다. 모든 출력이 아래 로그에 실시간으로 나옵니다. sudo 없이 사용자 홈(~/qless)에 설치합니다.</li>
+        <li>처음 접속한 서버의 호스트 키 지문을 기록하고, 이후 지문이 바뀌면 접속을 거부합니다.</li>
       </ul>
+      <fieldset className="console-fieldset"><legend>설치 방식</legend>
+        <label className="console-check"><input type="radio" name="deploy-mode" checked={!real} onChange={() => setReal(false)}/>시연 설치</label>
+        <label className="console-check"><input type="radio" name="deploy-mode" checked={real} disabled={!canReal} onChange={() => setReal(true)}/>실제 설치 (SSH)
+          {!canReal && <small>{!admin ? ' · 관리자 이상만' : !me.ssh_enabled ? ' · 이 콘솔은 SSH 실행이 꺼져 있음' : ' · 운영 클러스터는 이미 설치됨'}</small>}</label>
+        {!real && <label className="console-check"><input type="checkbox" checked={demonstrate} onChange={e => setDemonstrate(e.target.checked)}/>과정을 천천히 보여주기 (발표용)</label>}
+        {real && missingKeys.length > 0 && <p className="console-error">SSH 키가 없는 서버: {missingKeys.join(', ')} · ‘연동·알림 채널’에서 키를 만들고 ‘클러스터·서버 → 수정’에서 지정해 주세요.</p>}
+      </fieldset>
       <div className="console-actions">
-        <label className="console-check"><input type="checkbox" checked={demonstrate} onChange={e => setDemonstrate(e.target.checked)}/>설치 과정 보여주기 (발표·시연용)</label>
-        <button className="console-primary" disabled={Boolean(action.busy) || running} onClick={async () => {
-          const result = await action.run('deploy', () => call(`/clusters/${cluster.id}/deploy`, {body: {demonstrate}}))
+        <button className="console-primary" disabled={Boolean(action.busy) || running || !operator || (real && missingKeys.length > 0)} onClick={async () => {
+          if (real && !window.confirm(`${cluster.name}의 서버 ${cluster.servers.length}대에 실제로 접속해 설치합니다. 모델 내려받기에 수십 분이 걸릴 수 있습니다. 진행할까요?`)) return
+          const result = await action.run('deploy', () => call(`/clusters/${cluster.id}/deploy`, {body: {demonstrate, real}}))
           if (result) setJobId(result.job_id)
-        }}>{running ? '진행 중…' : '설치·배포 실행'}</button>
+        }}>{running ? '진행 중…' : real ? '실제 설치 시작' : '시연 설치 실행'}</button>
+        {running && operator && <button type="button" className="console-danger" onClick={() => action.run('cancel', () => call(`/jobs/${job.id}/cancel`, {method: 'POST'}), '취소를 요청했습니다.')}>작업 취소</button>}
+        {!operator && <small className="console-muted">열람자는 설치를 실행할 수 없습니다.</small>}
       </div>
       <Feedback action={action}/>
     </section>
     {job && <section className="routing-analysis-card" aria-live="polite">
-      <div className="console-heading"><h3>작업 #{job.id}</h3><Chip kind={job.status === 'succeeded' ? 'ok' : job.status === 'failed' ? 'bad' : 'info'}>{{queued: '대기', running: '진행 중', succeeded: '완료', failed: '실패'}[job.status]}</Chip></div>
-      <p className="console-muted">시작 {when(job.created_at)}{job.finished_at ? ` · 종료 ${when(job.finished_at)}` : ''}{job.options?.demonstrate ? ' · 시연 모드' : ''}</p>
+      <div className="console-heading"><h3>작업 #{job.id}</h3><Chip kind={job.status === 'succeeded' ? 'ok' : ['failed', 'cancelled'].includes(job.status) ? 'bad' : 'info'}>{{queued: '대기', running: '진행 중', succeeded: '완료', failed: '실패', cancelled: '취소됨'}[job.status]}</Chip></div>
+      <p className="console-muted">시작 {when(job.created_at)}{job.finished_at ? ` · 종료 ${when(job.finished_at)}` : ''} · {job.options?.real ? '실제 설치' : job.options?.demonstrate ? '시연(천천히)' : '시연'}</p>
+      <LogTerminal jobId={job.id} live={running}/>
       <div className="console-job">{groups.map((group, g) => <div key={g} className="console-job-group"><h4>{group.server}</h4><ol>
         {group.steps.map((step, i) => { const Icon = STEP_ICON[step.status]; return <li key={i} className={step.status}>
           <Icon size={18} className={step.status === 'running' ? 'spin' : ''} aria-hidden="true"/>
@@ -261,7 +326,7 @@ export function DeployPage({cluster, refresh, me}) {
       {job.result?.loadtest && <p className="console-notice">분배 테스트 결과는 분배 테스트 화면에서도 확인할 수 있습니다.</p>}
     </section>}
     {history.length > 1 && <section className="routing-analysis-card"><h3>작업 기록</h3><ul className="console-history">{history.map(j =>
-      <li key={j.id}><button type="button" onClick={() => setJobId(j.id)}>#{j.id} · {j.kind === 'deploy' ? '설치·배포' : '분배 테스트'} · {{queued: '대기', running: '진행 중', succeeded: '완료', failed: '실패'}[j.status]} · {when(j.created_at)}</button></li>)}</ul></section>}
+      <li key={j.id}><button type="button" onClick={() => setJobId(j.id)}>#{j.id} · {j.kind === 'deploy' ? '설치·배포' : '분배 테스트'} · {{queued: '대기', running: '진행 중', succeeded: '완료', failed: '실패', cancelled: '취소됨'}[j.status]}{j.options?.real ? ' · 실제 설치' : ''} · {when(j.created_at)}</button></li>)}</ul></section>}
   </>
 }
 

@@ -13,6 +13,11 @@ from backend import console_engine as engine
 from backend import console_rag as rag
 from backend import console_store as store
 
+
+def console_admin_need(level):
+    from backend import console_admin
+    return {'VIEW': console_admin.VIEW, 'OPERATE': console_admin.OPERATE, 'ADMIN': console_admin.ADMIN}[level]
+
 COOKIE = 'qless_console'
 QLESS_URL = os.environ.get('AICAP_QLESS_URL', 'https://qless.bluecl.cloud/aicap')
 QLESS_PROMPT_LIMIT = 990  # the QLess control API accepts prompts up to 1,000 characters
@@ -21,12 +26,60 @@ HOST = re.compile(r'^[A-Za-z0-9.\-:\[\]]{1,253}$')
 NAME = re.compile(r'^[A-Za-z0-9가-힣_.\- ]{1,40}$')
 failures = defaultdict(list)
 tasks = set()
+job_tasks = {}
+SIGNUP_POLICY = os.environ.get('AICAP_CONSOLE_SIGNUP', 'open')          # open | invite | closed
+SIGNUPS_PER_IP = int(os.environ.get('AICAP_CONSOLE_SIGNUPS_PER_IP', '5'))  # per 24 hours
+TRUSTED_PROXIES = set(filter(None, os.environ.get('AICAP_TRUSTED_PROXIES', '127.0.0.1,::1').split(',')))
+TURNSTILE_SECRET = os.environ.get('AICAP_TURNSTILE_SECRET')
+TURNSTILE_SITE_KEY = os.environ.get('AICAP_TURNSTILE_SITE_KEY')
 
 
-def spawn(coroutine):
+def spawn(coroutine, job_id=None):
     task = asyncio.get_running_loop().create_task(coroutine)
     tasks.add(task)
     task.add_done_callback(tasks.discard)
+    if job_id is not None:
+        job_tasks[job_id] = task
+        task.add_done_callback(lambda _t: job_tasks.pop(job_id, None))
+    return task
+
+
+def client_ip(request):
+    peer = request.client.host if request.client else ''
+    if peer in TRUSTED_PROXIES:
+        forwarded = request.headers.get('cf-connecting-ip') or request.headers.get('x-forwarded-for', '').split(',')[0]
+        if forwarded.strip():
+            return forwarded.strip()
+    return peer
+
+
+def is_https(request):
+    if os.environ.get('AICAP_CONSOLE_SECURE_COOKIE') == '1' or request.url.scheme == 'https':
+        return True
+    peer = request.client.host if request.client else ''
+    return peer in TRUSTED_PROXIES and request.headers.get('x-forwarded-proto') == 'https'
+
+
+def qless_preset_allowed(email):
+    setting = os.environ.get('AICAP_CONSOLE_QLESS_PRESET', '1').strip()
+    if setting in ('1', 'all'):
+        return True
+    if setting in ('0', ''):
+        return False
+    return email.lower() in {e.strip().lower() for e in setting.split(',')}
+
+
+async def verify_turnstile(token, ip):
+    if not TURNSTILE_SECRET:
+        return True
+    if not token:
+        return False
+    try:
+        response = await engine.client().post('https://challenges.cloudflare.com/turnstile/v0/siteverify',
+                                              data={'secret': TURNSTILE_SECRET, 'response': token, 'remoteip': ip}, timeout=8)
+        return bool(response.json().get('success'))
+    except Exception:  # network failure fails closed
+        return False
 
 
 async def current(request: Request):
@@ -53,6 +106,8 @@ class Signup(BaseModel):
     name: str = Field(min_length=1, max_length=40)
     company: str = Field(min_length=1, max_length=80)
     title: str = Field(default='', max_length=40)
+    website: str = Field(default='', max_length=200)   # honeypot: real people never fill it
+    captcha: str = Field(default='', max_length=4096)
 
     @field_validator('email')
     @classmethod
@@ -134,6 +189,7 @@ class ServerIn(BaseModel):
     weight: float = Field(default=1, gt=0, le=100)
     endpoint: str = Field(default='', max_length=200)
     preinstalled: bool = False
+    ssh_key_id: int | None = None
 
     @field_validator('name')
     @classmethod
@@ -168,6 +224,7 @@ class ServerPatch(BaseModel):
     weight: float | None = Field(default=None, gt=0, le=100)
     endpoint: str | None = None
     preinstalled: bool | None = None
+    ssh_key_id: int | None = None
 
     @field_validator('name')
     @classmethod
@@ -187,6 +244,7 @@ class ServerPatch(BaseModel):
 
 class DeployIn(BaseModel):
     demonstrate: bool = True
+    real: bool = False
 
 
 class LoadTestIn(BaseModel):
@@ -225,6 +283,12 @@ def owned_cluster(db, session, cluster_id):
     return found
 
 
+def check_key(db, session, key_id):
+    if key_id is not None and not db.execute('SELECT 1 FROM ssh_keys WHERE id=? AND workspace_id=?',
+                                             (key_id, session['workspace_id'])).fetchone():
+        raise HTTPException(404, 'SSH 키를 찾을 수 없습니다.')
+
+
 def owned_server(db, session, server_id):
     found = store.server(db, session['workspace_id'], server_id)
     if not found:
@@ -241,6 +305,7 @@ def cluster_view(db, cluster):
         row['inflight'] = state.inflight.get(row['id'], 0) if state else 0
         row['tokens_per_second'] = round(engine.tps(row), 1) if row['role'] == 'worker' else None
     lb = next((r for r in rows if r['id'] == cluster['lb_server_id']), None)
+    cluster = {k: v for k, v in cluster.items() if k != 'gateway_token_enc'}
     return {**cluster, 'policy_label': engine.POLICIES.get(cluster['policy'], cluster['policy']),
             'servers': rows, 'lb': lb['name'] if lb else None,
             'workers': sum(r['role'] == 'worker' for r in rows),
@@ -313,13 +378,25 @@ def router():
     engine.recover_interrupted_jobs()
 
     @api.post('/auth/signup')
-    def signup(body: Signup, response: Response, request: Request):
+    async def signup(body: Signup, response: Response, request: Request):
         csrf(request)
+        if SIGNUP_POLICY != 'open':
+            raise HTTPException(403, '지금은 초대받은 사용자만 가입할 수 있습니다.' if SIGNUP_POLICY == 'invite'
+                                else '지금은 새 가입을 받지 않습니다.')
+        ip = client_ip(request)
+        if body.website:
+            raise HTTPException(422, '가입 요청을 처리할 수 없습니다.')
+        if not await verify_turnstile(body.captcha, ip):
+            raise HTTPException(422, '자동 가입 방지 확인에 실패했습니다. 다시 시도해 주세요.')
         with store.connect() as db:
+            db.execute('DELETE FROM signup_log WHERE at < ?', (store.now() - 86400,))
+            if db.execute('SELECT COUNT(*) FROM signup_log WHERE ip=?', (ip,)).fetchone()[0] >= SIGNUPS_PER_IP:
+                raise HTTPException(429, '같은 네트워크에서 가입이 너무 많습니다. 내일 다시 시도하거나 초대를 받아 주세요.')
             try:
                 user_id, workspace_id = store.create_account(db, body.email, body.name, body.password, body.company, body.title)
             except ValueError as error:
                 raise HTTPException(409, str(error)) from None
+            db.execute('INSERT INTO signup_log VALUES (?,?)', (ip, store.now()))
             token = store.create_session(db, user_id, workspace_id)
         set_cookie(response, request, token)
         return {'ok': True}
@@ -351,13 +428,22 @@ def router():
         response.delete_cookie(COOKIE, path='/')
         return {'ok': True}
 
+    @api.get('/auth/config')
+    def auth_config():
+        return {'signup': SIGNUP_POLICY, 'turnstile_site_key': TURNSTILE_SITE_KEY}
+
     @api.get('/me')
     def me(session=Depends(current)):
+        from backend import console_notify
         with store.connect() as db:
             unread = db.execute('SELECT COUNT(*) FROM alerts WHERE workspace_id=? AND read=0', (session['workspace_id'],)).fetchone()[0]
-            return {'user': session, 'onboarding': onboarding(db, session), 'unread': unread,
+            workspaces = db.execute('SELECT COUNT(*) FROM members WHERE user_id=?', (session['user_id'],)).fetchone()[0]
+            return {'user': {**session, 'role_label': store.ROLE_LABELS.get(session['role'], session['role'])},
+                    'onboarding': onboarding(db, session), 'unread': unread, 'workspaces': workspaces,
                     'policies': engine.POLICIES, 'models': engine.MODELS, 'gpus': list(engine.GPU_TPS),
-                    'ssh_enabled': engine.SSH_ENABLED, 'qless_url': QLESS_URL}
+                    'ssh_enabled': engine.SSH_ENABLED, 'qless_url': QLESS_URL, 'roles': store.ROLES,
+                    'qless_preset': qless_preset_allowed(session['email']),
+                    'email_available': bool(console_notify.smtp_config())}
 
     @api.get('/profile')
     def get_profile(session=Depends(current)):
@@ -365,7 +451,7 @@ def router():
             return store.workspace_json(db, session['workspace_id'], 'profile_json', store.DEFAULT_PROFILE)
 
     @api.put('/profile')
-    def put_profile(body: Profile, session=Depends(current)):
+    def put_profile(body: Profile, session=Depends(console_admin_need("ADMIN"))):
         with store.connect() as db:
             value = body.model_dump()
             store.set_workspace_json(db, session['workspace_id'], 'profile_json', value)
@@ -382,7 +468,7 @@ def router():
             return store.workspace_json(db, session['workspace_id'], 'alert_rules_json', store.DEFAULT_ALERT_RULES)
 
     @api.put('/alert-rules')
-    def put_rules(body: AlertRules, session=Depends(current)):
+    def put_rules(body: AlertRules, session=Depends(console_admin_need("ADMIN"))):
         with store.connect() as db:
             store.set_workspace_json(db, session['workspace_id'], 'alert_rules_json', body.model_dump())
             return body.model_dump()
@@ -395,7 +481,7 @@ def router():
                     db.execute('SELECT * FROM clusters WHERE workspace_id=? ORDER BY id', (session['workspace_id'],))]
 
     @api.post('/clusters')
-    def create_cluster(body: ClusterIn, session=Depends(current)):
+    def create_cluster(body: ClusterIn, session=Depends(console_admin_need("ADMIN"))):
         with store.connect() as db:
             cluster_id = db.execute('INSERT INTO clusters (workspace_id,name,model,policy,max_per_server,created_at) VALUES (?,?,?,?,?,?)',
                                     (session['workspace_id'], body.name.strip(), body.model, body.policy, body.max_per_server,
@@ -403,7 +489,9 @@ def router():
             return cluster_view(db, store.cluster(db, session['workspace_id'], cluster_id))
 
     @api.post('/clusters/preset/{kind}')
-    def preset(kind: Literal['qless', 'demo'], session=Depends(current)):
+    def preset(kind: Literal['qless', 'demo'], session=Depends(console_admin_need("ADMIN"))):
+        if kind == 'qless' and not qless_preset_allowed(session['email']):
+            raise HTTPException(403, 'QLess 운영 클러스터는 운영팀 계정에서만 불러올 수 있습니다.')
         with store.connect() as db:
             if kind == 'qless':
                 cluster_id = db.execute('''INSERT INTO clusters (workspace_id,name,model,policy,max_per_server,gateway_kind,gateway_url,created_at)
@@ -426,7 +514,7 @@ def router():
             return cluster_view(db, store.cluster(db, session['workspace_id'], cluster_id))
 
     @api.patch('/clusters/{cluster_id}')
-    def patch_cluster(cluster_id: int, body: ClusterPatch, session=Depends(current)):
+    def patch_cluster(cluster_id: int, body: ClusterPatch, session=Depends(console_admin_need("ADMIN"))):
         with store.connect() as db:
             owned_cluster(db, session, cluster_id)
             values = body.model_dump(exclude_unset=True)
@@ -441,7 +529,7 @@ def router():
             return cluster_view(db, store.cluster(db, session['workspace_id'], cluster_id))
 
     @api.delete('/clusters/{cluster_id}')
-    def delete_cluster(cluster_id: int, session=Depends(current)):
+    def delete_cluster(cluster_id: int, session=Depends(console_admin_need("ADMIN"))):
         with store.connect() as db:
             owned_cluster(db, session, cluster_id)
             for table, column in (('servers', 'cluster_id'), ('jobs', 'cluster_id'), ('requests', 'cluster_id'), ('alerts', 'cluster_id')):
@@ -452,26 +540,32 @@ def router():
 
     # servers
     @api.post('/clusters/{cluster_id}/servers')
-    def add_server(cluster_id: int, body: ServerIn, session=Depends(current)):
+    def add_server(cluster_id: int, body: ServerIn, session=Depends(console_admin_need("ADMIN"))):
         with store.connect() as db:
             cluster = owned_cluster(db, session, cluster_id)
             if db.execute('SELECT 1 FROM servers WHERE cluster_id=? AND name=?', (cluster_id, body.name)).fetchone():
                 raise HTTPException(409, '같은 이름의 서버가 이미 있습니다.')
+            check_key(db, session, body.ssh_key_id)
             if body.role == 'lb' and cluster['lb_server_id']:
                 raise HTTPException(409, '로드밸런서는 클러스터당 한 대입니다. 기존 로드밸런서를 바꾸려면 서버 목록에서 지정하세요.')
             server_id = db.execute('''INSERT INTO servers (cluster_id,name,host,ssh_port,ssh_user,role,gpu,gpu_count,weight,endpoint,
-                preinstalled,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)''',
+                preinstalled,ssh_key_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                                    (cluster_id, body.name, body.host, body.ssh_port, body.ssh_user, body.role, body.gpu or None,
-                                    body.gpu_count, body.weight, body.endpoint or None, int(body.preinstalled), store.now())).lastrowid
+                                    body.gpu_count, body.weight, body.endpoint or None, int(body.preinstalled), body.ssh_key_id,
+                                    store.now())).lastrowid
             if body.role == 'lb':
                 db.execute('UPDATE clusters SET lb_server_id=? WHERE id=?', (server_id, cluster_id))
             return store.server(db, session['workspace_id'], server_id)
 
     @api.patch('/servers/{server_id}')
-    def patch_server(server_id: int, body: ServerPatch, session=Depends(current)):
+    def patch_server(server_id: int, body: ServerPatch, session=Depends(console_admin_need("ADMIN"))):
         with store.connect() as db:
             owned_server(db, session, server_id)
-            for key, value in body.model_dump(exclude_unset=True).items():
+            values = body.model_dump(exclude_unset=True)
+            if 'ssh_key_id' in values:
+                check_key(db, session, values['ssh_key_id'])
+                db.execute('UPDATE servers SET ssh_key_id=? WHERE id=?', (values.pop('ssh_key_id'), server_id))
+            for key, value in values.items():
                 if isinstance(value, bool):
                     value = int(value)
                 elif key in ('endpoint', 'gpu'):
@@ -482,7 +576,7 @@ def router():
             return store.server(db, session['workspace_id'], server_id)
 
     @api.delete('/servers/{server_id}')
-    def delete_server(server_id: int, session=Depends(current)):
+    def delete_server(server_id: int, session=Depends(console_admin_need("ADMIN"))):
         with store.connect() as db:
             target = owned_server(db, session, server_id)
             db.execute('UPDATE clusters SET lb_server_id=NULL WHERE lb_server_id=?', (server_id,))
@@ -492,21 +586,21 @@ def router():
         return {'ok': True, 'cluster_id': target['cluster_id']}
 
     @api.post('/servers/{server_id}/fault')
-    def fault(server_id: int, body: FaultIn, session=Depends(current)):
+    def fault(server_id: int, body: FaultIn, session=Depends(console_admin_need("OPERATE"))):
         with store.connect() as db:
             owned_server(db, session, server_id)
             db.execute('UPDATE servers SET fault=? WHERE id=?', (int(body.on), server_id))
         return {'ok': True}
 
     @api.post('/servers/{server_id}/check')
-    async def check(server_id: int, session=Depends(current)):
+    async def check(server_id: int, session=Depends(console_admin_need("OPERATE"))):
         await engine.health_pass()
         with store.connect() as db:
             return owned_server(db, session, server_id)
 
     # jobs
     @api.post('/clusters/{cluster_id}/deploy')
-    async def deploy(cluster_id: int, body: DeployIn, session=Depends(current)):
+    async def deploy(cluster_id: int, body: DeployIn, session=Depends(console_admin_need("OPERATE"))):
         with store.connect() as db:
             cluster = owned_cluster(db, session, cluster_id)
             rows = store.servers(db, cluster_id)
@@ -516,16 +610,26 @@ def router():
                 raise HTTPException(422, 'GPU 서버를 한 대 이상 등록해 주세요.')
             if db.execute("SELECT 1 FROM jobs WHERE cluster_id=? AND status IN ('queued','running')", (cluster_id,)).fetchone():
                 raise HTTPException(409, '이미 진행 중인 작업이 있습니다.')
-            steps = engine.plan_steps(cluster, rows)
+            if body.real:
+                if store.ROLES[session['role']] < store.ROLES['admin']:
+                    raise HTTPException(403, '실제 설치는 관리자 이상만 실행할 수 있습니다.')
+                if not engine.SSH_ENABLED:
+                    raise HTTPException(422, '이 콘솔에서는 실제 설치(SSH)가 꺼져 있습니다. 운영자가 AICAP_CONSOLE_SSH=1로 켜야 합니다.')
+                if cluster['gateway_kind'] == 'qless':
+                    raise HTTPException(422, 'QLess 운영 클러스터는 이미 설치된 서버라 실제 설치를 실행하지 않습니다.')
+                missing = [r['name'] for r in rows if not r['ssh_key_id']]
+                if missing:
+                    raise HTTPException(422, f"SSH 키가 지정되지 않은 서버: {', '.join(missing)}. 서버 수정에서 키를 지정해 주세요.")
+            steps = engine.plan_steps(cluster, rows, real=body.real)
             job_id = db.execute('''INSERT INTO jobs (workspace_id,cluster_id,kind,status,steps_json,options_json,created_at)
                 VALUES (?,?,?,?,?,?,?)''', (session['workspace_id'], cluster_id, 'deploy', 'queued',
                                             engine.json.dumps(steps, ensure_ascii=False),
                                             engine.json.dumps(body.model_dump()), store.now())).lastrowid
-        spawn(engine.run_deploy(session['workspace_id'], cluster_id, job_id, body.demonstrate))
+        spawn(engine.run_deploy(session['workspace_id'], cluster_id, job_id, body.demonstrate, body.real), job_id)
         return {'job_id': job_id}
 
     @api.post('/clusters/{cluster_id}/loadtest')
-    async def loadtest(cluster_id: int, body: LoadTestIn, session=Depends(current)):
+    async def loadtest(cluster_id: int, body: LoadTestIn, session=Depends(console_admin_need("OPERATE"))):
         with store.connect() as db:
             cluster = owned_cluster(db, session, cluster_id)
             if cluster['status'] not in ('active', 'degraded'):
@@ -539,7 +643,7 @@ def router():
                 VALUES (?,?,?,?,?,?)''', (session['workspace_id'], cluster_id, 'loadtest', 'queued',
                                           engine.json.dumps({'requests': count, 'concurrency': concurrency, 'policies': policies}),
                                           store.now())).lastrowid
-        spawn(engine.run_loadtest_job(session['workspace_id'], cluster_id, job_id, count, concurrency, policies))
+        spawn(engine.run_loadtest_job(session['workspace_id'], cluster_id, job_id, count, concurrency, policies), job_id)
         return {'job_id': job_id, 'limited': cluster['gateway_kind'] == 'qless'}
 
     @api.get('/jobs/{job_id}')
@@ -559,7 +663,7 @@ def router():
 
     # playground
     @api.post('/clusters/{cluster_id}/chat')
-    async def chat(cluster_id: int, body: ChatIn, session=Depends(current)):
+    async def chat(cluster_id: int, body: ChatIn, session=Depends(console_admin_need("OPERATE"))):
         with store.connect() as db:
             cluster = owned_cluster(db, session, cluster_id)
             if cluster['status'] not in ('active', 'degraded'):
@@ -599,7 +703,7 @@ def router():
             return {'alerts': rows, 'unread': unread, 'latest': latest}
 
     @api.post('/alerts/{alert_id}/{action}')
-    def alert_action(alert_id: int, action: Literal['ack', 'resolve', 'read'], session=Depends(current)):
+    def alert_action(alert_id: int, action: Literal['ack', 'resolve', 'read'], session=Depends(console_admin_need("OPERATE"))):
         with store.connect() as db:
             found = db.execute('SELECT id FROM alerts WHERE id=? AND workspace_id=?', (alert_id, session['workspace_id'])).fetchone()
             if not found:
@@ -630,7 +734,7 @@ def router():
             return {'documents': rows, 'live': live}
 
     @api.post('/documents')
-    def add_document(body: DocumentIn, session=Depends(current)):
+    def add_document(body: DocumentIn, session=Depends(console_admin_need("OPERATE"))):
         with store.connect() as db:
             if db.execute('SELECT COUNT(*) FROM documents WHERE workspace_id=?', (session['workspace_id'],)).fetchone()[0] >= 300:
                 raise HTTPException(422, '문서는 300개까지 등록할 수 있습니다.')
@@ -639,13 +743,13 @@ def router():
         return {'id': doc_id}
 
     @api.delete('/documents/{doc_id}')
-    def delete_document(doc_id: int, session=Depends(current)):
+    def delete_document(doc_id: int, session=Depends(console_admin_need("OPERATE"))):
         with store.connect() as db:
             db.execute('DELETE FROM documents WHERE id=? AND workspace_id=?', (doc_id, session['workspace_id']))
         return {'ok': True}
 
     @api.post('/documents-samples')
-    def samples(session=Depends(current)):
+    def samples(session=Depends(console_admin_need("OPERATE"))):
         with store.connect() as db:
             return {'loaded': rag.load_samples(db, session['workspace_id'])}
 
@@ -691,9 +795,16 @@ def router():
         with store.connect() as db:
             return report_data(db, session, days)
 
+    from backend import console_admin
+    api.include_router(console_admin.router(set_cookie, csrf))
     return api
+
+
+def gateway_router():
+    from backend import console_admin
+    return console_admin.gateway_router()
 
 
 def set_cookie(response, request, token):
     response.set_cookie(COOKIE, token, max_age=store.SESSION_DAYS*86400, httponly=True, samesite='strict',
-                        secure=request.url.scheme == 'https', path='/')
+                        secure=is_https(request), path='/')

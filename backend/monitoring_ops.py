@@ -255,8 +255,50 @@ def concurrent(found):
     return groups
 
 
-def state_alerts(by_server, anchor, rules):
+def all_down_alerts(by_server, anchor, rules):
+    """Intervals where every server failed its health check at the same poll."""
+    if len(by_server) < 2:
+        return []
+    interval = min(poll_interval(rows) for rows in by_server.values())
+    width = max(1.0, interval)
+    down = defaultdict(set)
+    seen = defaultdict(set)
+    for name, rows in by_server.items():
+        for row in rows:
+            bucket = int(row['sampled_at'] // width)
+            seen[bucket].add(name)
+            if not row['healthy']:
+                down[bucket].add(name)
+    total = len(by_server)
+    times = sorted(b for b, names in down.items() if len(names) == total and len(seen[b]) == total)
+    runs, current = [], None
+    for bucket in times:
+        at = bucket * width
+        if current and at - current['last'] <= max(rules['poll_gap_seconds'], 2.5 * interval):
+            current['last'] = at
+            current['polls'] += 1
+        else:
+            current = {'start': at, 'last': at, 'polls': 1}
+            runs.append(current)
+    newest = max(rows[-1]['sampled_at'] for rows in by_server.values())
     alerts = []
+    for run in runs:
+        seconds = run['last'] - run['start'] + interval
+        if seconds < rules['unreachable_seconds']:
+            continue
+        ongoing = newest - run['last'] <= 2 * width and anchor - newest <= max(rules['collector_gap_seconds'], 3 * interval)
+        alerts.append(_alert('all_unreachable', 'critical', '모든 서버 상태 확인 실패',
+                             f'모든 서버({total}대)가 {_duration(seconds)} 동안 동시에 응답하지 않았습니다. '
+                             '서버 개별 문제보다 라우터·수집기·네트워크 쪽 원인일 가능성이 큽니다.'
+                             + (' 지금도 응답이 없습니다.' if ongoing else ''),
+                             sorted(by_server), run['start'], run['last'], ongoing,
+                             [('동시 응답 없음', _duration(seconds)), ('해당 상태 확인', f"{run['polls']:,}회")],
+                             RUNBOOK['all_unreachable'], '최근 장애 현황 알려줘'))
+    return alerts
+
+
+def state_alerts(by_server, anchor, rules):
+    alerts = all_down_alerts(by_server, anchor, rules)
     total = len(by_server)
     found = {'unreachable': [], 'backlog': [], 'gpu_memory': []}
     for server, rows in by_server.items():
@@ -292,13 +334,18 @@ def state_alerts(by_server, anchor, rules):
             peaks = [item['peak'] for item in group['items'].values() if item['peak'] is not None]
             per_server = [(f'{name} 누적', _duration(group['items'][name]['seconds'])) for name in servers]
             if rule == 'unreachable':
-                if every:
-                    alerts.append(_alert('all_unreachable', 'critical', '모든 서버 상태 확인 실패',
-                                         f'모든 서버({total}대)가 같은 시간대에 응답하지 않았습니다. '
-                                         '서버 개별 문제보다 라우터·수집기·네트워크 쪽 원인일 가능성이 큽니다.'
-                                         + (' 지금도 응답이 없습니다.' if ongoing else ''),
-                                         servers, group['start'], group['last'], ongoing, per_server,
-                                         RUNBOOK['all_unreachable'], '최근 장애 현황 알려줘'))
+                if len(servers) > 1:
+                    # Overlapping outages are reported per server; simultaneous ones are found from the
+                    # samples themselves (see all_down_alerts), not from merged episodes.
+                    for name in servers:
+                        item = group['items'][name]
+                        alerts.append(_alert('unreachable', 'critical' if item.get('ongoing') or item['seconds'] >= rules['unreachable_critical_seconds'] else 'warning',
+                                             f'{name} 상태 확인 실패',
+                                             f"{name}가 {_duration(item['seconds'])} 동안 상태 확인에 응답하지 않았습니다."
+                                             + (' 지금도 응답이 없습니다.' if item.get('ongoing') else ''),
+                                             [name], item['start'], item['last'], bool(item.get('ongoing')),
+                                             [('응답 없음 누적', _duration(item['seconds'])), ('실패한 상태 확인', f"{item['polls']:,}회")],
+                                             RUNBOOK['unreachable'], f'{name} 서버 장애 현황 알려줘'))
                     continue
                 severity = 'critical' if ongoing or longest >= rules['unreachable_critical_seconds'] else 'warning'
                 evidence = ([('응답 없음 누적', per_server[0][1]), ('실패한 상태 확인', f"{group['items'][single]['polls']:,}회")]

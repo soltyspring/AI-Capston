@@ -11,9 +11,7 @@ import math
 import os
 import random
 import re
-import shlex
-import socket
-import subprocess
+import secrets
 import time
 
 import httpx
@@ -163,6 +161,8 @@ async def dispatch(workspace_id, cluster_id, prompt, policy=None, source='playgr
     policy = policy or cluster['policy']
     if cluster['gateway_kind'] == 'qless':
         return await dispatch_qless(workspace_id, cluster, prompt, source)
+    if cluster['gateway_kind'] == 'remote':
+        return await dispatch_remote(cluster, prompt, source, max_tokens)
     if not workers:
         raise RuntimeError('요청을 처리할 수 있는 정상 서버가 없습니다. 서버 상태와 설치 단계를 확인해 주세요.')
     state = state_for(cluster_id)
@@ -210,6 +210,53 @@ async def dispatch(workspace_id, cluster_id, prompt, policy=None, source='playgr
             'reason': reason, 'candidates': rows, 'predicted_tokens': predicted, 'output_tokens': output,
             'queue_ms': round(queue_ms, 1), 'latency_ms': round(latency_ms, 1), 'status': status,
             'simulated': simulated, 'answer': answer}
+
+
+def gateway_token(cluster):
+    from backend import console_secrets as secrets_store
+    return secrets_store.decrypt(cluster['gateway_token_enc']) if cluster.get('gateway_token_enc') else None
+
+
+def record_request(cluster_id, server_name, source, policy, prompt, predicted, output, queue_ms, latency_ms, status, simulated=0):
+    with store.connect() as db:
+        match = db.execute('SELECT id FROM servers WHERE cluster_id=? AND name=?', (cluster_id, server_name)).fetchone()
+        db.execute('''INSERT INTO requests (cluster_id,server_id,server_name,source,policy,prompt_chars,predicted_tokens,
+            output_tokens,queue_ms,latency_ms,status,simulated,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                   (cluster_id, match[0] if match else None, server_name, source, policy, len(prompt), predicted, output,
+                    queue_ms, latency_ms, status, simulated, store.now()))
+        return match[0] if match else None
+
+
+async def dispatch_remote(cluster, prompt, source, max_tokens=256):
+    """Send through the QLess gateway installed on the cluster's LB server."""
+    started = time.monotonic()
+    server, reason, queue_ms, answer, output, status, detail = None, '', 0.0, '', None, 'completed', None
+    try:
+        response = await client().post(cluster['gateway_url'].rstrip('/') + '/v1/chat/completions',
+                                       headers={'Authorization': f'Bearer {gateway_token(cluster)}'},
+                                       json={'model': cluster['model'], 'max_tokens': max_tokens, 'temperature': .3,
+                                             'messages': [{'role': 'user', 'content': prompt}]}, timeout=300)
+        server = response.headers.get('x-qless-server')
+        reason = response.headers.get('x-qless-reason', '')
+        queue_ms = float(response.headers.get('x-qless-queue-ms') or 0)
+        if response.status_code >= 400:
+            status, detail = 'failed', f'게이트웨이 HTTP {response.status_code}: {response.text[:200]}'
+        else:
+            data = response.json()
+            answer = data['choices'][0]['message'].get('content') or ''
+            output = (data.get('usage') or {}).get('completion_tokens')
+    except (httpx.HTTPError, KeyError, ValueError) as error:
+        status, detail = 'failed', f'게이트웨이 연결 실패 ({type(error).__name__})'
+    latency_ms = (time.monotonic() - started) * 1000
+    predicted = predict_tokens(prompt)
+    server_id = record_request(cluster['id'], server, source, cluster['policy'], prompt, predicted, output,
+                               queue_ms, latency_ms, status)
+    return {'server': server, 'server_id': server_id, 'policy': cluster['policy'],
+            'policy_label': f"설치된 QLess 게이트웨이 · {POLICIES.get(cluster['policy'], cluster['policy'])}",
+            'reason': f'로드밸런서가 선택: {reason}' if reason else '로드밸런서가 선택', 'candidates': [],
+            'predicted_tokens': predicted, 'output_tokens': output, 'queue_ms': round(queue_ms, 1),
+            'latency_ms': round(latency_ms, 1), 'status': status, 'simulated': False,
+            'answer': answer or detail or '', 'detail': detail}
 
 
 async def dispatch_qless(workspace_id, cluster, prompt, source):
@@ -270,7 +317,32 @@ async def dispatch_qless(workspace_id, cluster, prompt, source):
 
 # ---------- provisioning ----------
 
-def plan_steps(cluster, server_rows):
+def _display(script, limit=700):
+    """What the console shows for a script: heredoc bodies (gateway source, config with token) and the
+    service helper function are hidden."""
+    shown, skipping, in_helper = [], None, False
+    for line in script.splitlines():
+        if skipping:
+            if line.strip() == skipping:
+                shown.append('  … (내용 생략) …')
+                shown.append(line)
+                skipping = None
+            continue
+        if re.match(r'^qless_\w+\(\) \{', line):
+            in_helper = True
+            continue
+        if in_helper:
+            in_helper = line != '}'
+            continue
+        shown.append(line)
+        match = re.search(r"<<'([A-Z_]+)'", line)
+        if match:
+            skipping = match.group(1)
+    text = '\n'.join(l for l in shown if l.strip())
+    return text[:limit] + ('…' if len(text) > limit else '')
+
+
+def _demo_steps(cluster, server_rows):
     model = cluster['model']
     steps = []
     lb = next((s for s in server_rows if s['id'] == cluster['lb_server_id']), None)
@@ -280,10 +352,10 @@ def plan_steps(cluster, server_rows):
         install = [
             ('connect', 'SSH 연결 확인', f"ssh -p {worker['ssh_port']} {target(worker)} true"),
             ('gpu', 'GPU·드라이버 확인', 'nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv'),
-            ('runtime', 'Python 가상환경과 vLLM 설치', 'python3 -m venv ~/qless-venv && ~/qless-venv/bin/pip install -U vllm'),
-            ('model', f'모델 내려받기 · {model}', f'~/qless-venv/bin/huggingface-cli download {shlex.quote(model)}'),
+            ('runtime', 'Python 가상환경과 vLLM 설치', 'python3 -m venv ~/qless/venv && ~/qless/venv/bin/pip install vllm'),
+            ('model', f'모델 내려받기 · {model}', f'~/qless/venv/bin/python -c "snapshot_download({model!r})"'),
             ('service', 'vLLM 서비스 등록·기동',
-             f'sudo systemctl enable --now qless-vllm  # vllm serve {model} --port 8000 --max-num-seqs {cluster["max_per_server"]}'),
+             f'systemctl --user enable --now qless-vllm  # vllm serve {model} --port 8000 --max-num-seqs {cluster["max_per_server"]}'),
             ('health', '모델 엔드포인트 응답 확인', f"curl -sf {worker.get('endpoint') or 'http://127.0.0.1:8000'}/v1/models"),
         ]
         for key, title, command in install:
@@ -293,37 +365,66 @@ def plan_steps(cluster, server_rows):
         base = {'server_id': lb['id'], 'server': lb['name']}
         for key, title, command in [
             ('connect', 'SSH 연결 확인', f"ssh -p {lb['ssh_port']} {target(lb)} true"),
-            ('gateway', 'QLess 게이트웨이 설치', 'pip install qless-gateway && sudo systemctl enable qless-gateway'),
+            ('gateway', 'QLess 게이트웨이 설치', 'python3 -m venv ~/qless/gateway-venv && pip install fastapi uvicorn httpx'),
             ('config', f"분배 정책·서버 목록 반영 · {POLICIES.get(cluster['policy'], cluster['policy'])}",
-             'qless-gateway apply --config /etc/qless/cluster.json'),
-            ('start', '게이트웨이 기동·헬스체크', 'sudo systemctl restart qless-gateway && curl -sf http://127.0.0.1:18823/status'),
+             'cat > ~/qless/gateway.json  # 정책·GPU 서버 목록·접근 토큰'),
+            ('start', '게이트웨이 기동·헬스체크', 'systemctl --user restart qless-gateway && curl -sf http://127.0.0.1:18823/status'),
         ]:
             steps.append({**base, 'key': key, 'title': title, 'command': command, 'status': 'pending', 'detail': None,
                           'preinstalled': bool(lb['preinstalled']) and key in ('gateway',)})
-    count, concurrency = (3, 1) if cluster['gateway_kind'] == 'qless' else (12, 4)
-    steps.append({'server_id': None, 'server': '클러스터', 'key': 'loadtest', 'title': f'분배 테스트 (요청 {count}건)',
-                  'command': f'qless-gateway loadtest --requests {count} --concurrency {concurrency}', 'status': 'pending', 'detail': None,
-                  'preinstalled': False})
     return steps
 
 
-async def check_endpoint(url):
+def real_scripts(cluster, server_rows, token):
+    """{(server_id, key): script} for a real install; never stored, rebuilt for each run."""
+    from backend import console_install as install
+    scripts = {}
+    workers = [s for s in server_rows if s['role'] == 'worker']
+    for worker in workers:
+        for key, _title, script in install.worker_steps(cluster, worker):
+            scripts[(worker['id'], key)] = script
+    lb = next((s for s in server_rows if s['id'] == cluster['lb_server_id']), None)
+    if lb:
+        for key, _title, script in install.lb_steps(cluster, lb, workers, token):
+            scripts[(lb['id'], key)] = script
+    return scripts
+
+
+def plan_steps(cluster, server_rows, real=False):
+    if not real:
+        steps = _demo_steps(cluster, server_rows)
+    else:
+        from backend import console_install as install
+        steps = []
+        workers = [s for s in server_rows if s['role'] == 'worker']
+        for worker in workers:
+            for key, title, script in install.worker_steps(cluster, worker):
+                steps.append({'server_id': worker['id'], 'server': worker['name'], 'key': key, 'title': title,
+                              'command': _display(script), 'status': 'pending', 'detail': None, 'real': True,
+                              'preinstalled': bool(worker['preinstalled']) and key in ('runtime', 'model', 'service')})
+        lb = next((s for s in server_rows if s['id'] == cluster['lb_server_id']), None)
+        if lb:
+            for key, title, script in install.lb_steps(cluster, lb, workers, 'TOKEN'):
+                steps.append({'server_id': lb['id'], 'server': lb['name'], 'key': key, 'title': title,
+                              'command': _display(script), 'status': 'pending', 'detail': None, 'real': True,
+                              'preinstalled': bool(lb['preinstalled']) and key == 'gateway'})
+    count, concurrency = (3, 1) if cluster['gateway_kind'] == 'qless' else (12, 4)
+    steps.append({'server_id': None, 'server': '클러스터', 'key': 'loadtest', 'title': f'분배 테스트 (요청 {count}건)',
+                  'command': f'qless loadtest --requests {count} --concurrency {concurrency}', 'status': 'pending',
+                  'detail': None, 'preinstalled': False})
+    return steps
+
+
+async def check_endpoint(url, token=None):
+    headers = {'Authorization': f'Bearer {token}'} if token else {}
     try:
-        response = await client().get(url.rstrip('/') + '/v1/models', timeout=4)
+        response = await client().get(url.rstrip('/') + '/v1/models', timeout=4, headers=headers)
         if response.status_code == 404:
-            response = await client().get(url.rstrip('/') + '/health', timeout=4)
+            response = await client().get(url.rstrip('/') + '/health', timeout=4, headers=headers)
         response.raise_for_status()
         return True, f'HTTP {response.status_code}'
     except httpx.HTTPError as error:
         return False, f'응답 없음 ({type(error).__name__})'
-
-
-def tcp_reachable(host, port):
-    try:
-        with socket.create_connection((host, port), timeout=2):
-            return True
-    except OSError:
-        return False
 
 
 def save_job(job_id, steps=None, status=None, result=None):
@@ -331,81 +432,159 @@ def save_job(job_id, steps=None, status=None, result=None):
         if steps is not None:
             db.execute('UPDATE jobs SET steps_json=? WHERE id=?', (json.dumps(steps, ensure_ascii=False), job_id))
         if status:
-            db.execute("UPDATE jobs SET status=?, finished_at=CASE WHEN ? IN ('succeeded','failed') THEN ? ELSE finished_at END "
+            db.execute("UPDATE jobs SET status=?, finished_at=CASE WHEN ? IN ('succeeded','failed','cancelled') THEN ? ELSE finished_at END "
                        'WHERE id=?', (status, status, store.now(), job_id))
         if result is not None:
             db.execute('UPDATE jobs SET result_json=? WHERE id=?', (json.dumps(result, ensure_ascii=False), job_id))
 
 
-async def run_step(step, worker, demonstrate):
-    """Return (status, detail). SSH commands run only when AICAP_CONSOLE_SSH=1."""
-    if step['preinstalled'] and not demonstrate:
+def job_log(job_id, server, stream, line):
+    with store.connect() as db:
+        db.execute('INSERT INTO job_logs (job_id,at,server,stream,line) VALUES (?,?,?,?,?)',
+                   (job_id, store.now(), server, stream, line))
+
+
+async def run_step(job_id, workspace_id, step, server, demonstrate, script=None, pem=None):
+    """Return (status, detail). Real steps run over SSH and stream every output line to job_logs."""
+    name = step['server']
+    if step['preinstalled'] and not (demonstrate and not step.get('real')):
+        job_log(job_id, name, 'info', f"[{step['title']}] 이미 설치되어 있어 건너뜀")
         return 'skipped', '이미 설치되어 있어 건너뜀'
-    if step['key'] == 'health' and worker and worker.get('endpoint'):
-        ok, detail = await check_endpoint(worker['endpoint'])
+    if step.get('real'):
+        if script is None or pem is None:
+            return 'failed', 'SSH 키나 실행 스크립트가 없습니다.'
+        job_log(job_id, name, 'info', f"[{step['title']}] {server['ssh_user']}@{server['host']}:{server['ssh_port']} 에서 실행")
+        last = []
+
+        def on_line(stream, text):
+            last.append(text)
+            del last[:-3]
+            job_log(job_id, name, stream, text)
+        from backend import console_ssh
+        code = await console_ssh.run_script(workspace_id, server, pem, script, on_line,
+                                            timeout=7200 if step['key'] in ('runtime', 'model') else 900)
+        if step['key'] == 'connect':
+            found = await asyncio.to_thread(console_ssh.host_fingerprint, workspace_id, server['host'], server['ssh_port'])
+            if found:
+                job_log(job_id, name, 'info', f'호스트 키 지문 {found} (처음 접속 시 기록, 이후 바뀌면 접속을 거부합니다)')
+                with store.connect() as db:
+                    db.execute('UPDATE servers SET host_fingerprint=? WHERE id=?', (found, server['id']))
+        detail = last[-1] if last else ''
+        if code == 255 and not last:
+            detail = 'SSH 접속 실패: 주소·포트·사용자와 authorized_keys 등록을 확인해 주세요.'
+        job_log(job_id, name, 'info' if code == 0 else 'stderr', f"[{step['title']}] 종료 코드 {code}")
+        return ('done' if code == 0 else 'failed'), detail[:300]
+    job_log(job_id, name, 'stdout', f"$ {step['command']}")
+    if step['key'] == 'health' and server and server.get('endpoint'):
+        ok, detail = await check_endpoint(server['endpoint'])
+        job_log(job_id, name, 'stdout' if ok else 'stderr', detail)
         return ('done' if ok else 'failed'), detail
-    if SSH_ENABLED and worker and step['key'] not in ('loadtest',):
-        if step['key'] == 'connect' and not await asyncio.to_thread(tcp_reachable, worker['host'], worker['ssh_port']):
-            return 'failed', f"{worker['host']}:{worker['ssh_port']} 연결 불가"
-        command = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=6', '-p', str(worker['ssh_port']),
-                   f"{worker['ssh_user']}@{worker['host']}", step['command']]
-        result = await asyncio.to_thread(subprocess.run, command, capture_output=True, text=True, timeout=3600)
-        tail = (result.stdout or result.stderr).strip().splitlines()[-1:] or ['']
-        return ('done' if result.returncode == 0 else 'failed'), tail[0][:200]
     await asyncio.sleep(random.uniform(.5, 1.3) if demonstrate else .15)
     if step['preinstalled']:
+        job_log(job_id, name, 'info', '시연: 이미 설치된 서버라 실제 명령은 실행하지 않음')
         return 'skipped', '시연: 이미 설치된 서버라 실제 명령은 실행하지 않음'
+    job_log(job_id, name, 'info', '시연 실행기: 명령을 보여주기만 하고 서버에는 보내지 않음')
     return 'done', '시연 실행기: 명령을 보여주기만 하고 서버에는 보내지 않음'
 
 
-async def run_deploy(workspace_id, cluster_id, job_id, demonstrate):
+def _keys_for(db, workspace_id, rows):
+    from backend import console_secrets as secrets_store
+    keys = {}
+    for row in rows:
+        if row['ssh_key_id']:
+            found = db.execute('SELECT private_key_enc FROM ssh_keys WHERE id=? AND workspace_id=?',
+                               (row['ssh_key_id'], workspace_id)).fetchone()
+            if found:
+                keys[row['id']] = secrets_store.decrypt(found[0])
+    return keys
+
+
+async def run_deploy(workspace_id, cluster_id, job_id, demonstrate, real=False):
+    from backend import console_secrets as secrets_store
     with store.connect() as db:
         cluster = store.cluster(db, workspace_id, cluster_id)
         rows = store.servers(db, cluster_id)
         steps = store.job(db, workspace_id, job_id)['steps']
         db.execute("UPDATE clusters SET status='deploying' WHERE id=?", (cluster_id,))
+        keys = _keys_for(db, workspace_id, rows) if real else {}
+    token = None
+    scripts = {}
+    if real:
+        token = secrets.token_urlsafe(32)
+        scripts = real_scripts(cluster, rows, token)
     by_id = {row['id']: row for row in rows}
-    failed = False
+    failed = cancelled = False
     save_job(job_id, status='running')
-    for index, step in enumerate(steps):
-        if failed:
-            step['status'] = 'cancelled'
-            continue
-        step['status'] = 'running'
-        save_job(job_id, steps)
-        started = time.monotonic()
-        if step['key'] == 'loadtest':
-            with store.connect() as db:
-                db.execute("UPDATE clusters SET status='active' WHERE id=?", (cluster_id,))
-            count, concurrency = (3, 1) if cluster['gateway_kind'] == 'qless' else (12, 4)
-            result = await run_loadtest(workspace_id, cluster_id, count, concurrency, [cluster['policy']], source='deploy')
-            policy_result = result['policies'][0]
-            step['status'] = 'done' if policy_result['completed'] else 'failed'
-            step['detail'] = ', '.join(f"{row['server']} {row['count']}건" for row in policy_result['servers'])
-            save_job(job_id, result={'loadtest': result})
-        else:
-            step['status'], step['detail'] = await run_step(step, by_id.get(step['server_id']), demonstrate)
-        step['seconds'] = round(time.monotonic() - started, 2)
-        if step['status'] == 'failed':
-            failed = True
-        elif step['key'] in ('health', 'start') and step['server_id']:
-            with store.connect() as db:
-                db.execute("UPDATE servers SET install_state='ready', health='healthy', last_checked=? WHERE id=?",
-                           (store.now(), step['server_id']))
-        save_job(job_id, steps)
+    job_log(job_id, '클러스터', 'info', f"{'실제 설치' if real else '시연'} 작업 시작 · {cluster['name']} · 단계 {len(steps)}개")
+    try:
+        for step in steps:
+            if failed:
+                step['status'] = 'cancelled'
+                continue
+            step['status'] = 'running'
+            save_job(job_id, steps)
+            started = time.monotonic()
+            if step['key'] == 'loadtest':
+                with store.connect() as db:
+                    if real:
+                        lb = by_id.get(cluster['lb_server_id'])
+                        url = (lb.get('endpoint') if lb else None) or f"http://{lb['host']}:18823"
+                        db.execute("UPDATE clusters SET status='active', gateway_kind='remote', gateway_url=?, gateway_token_enc=? WHERE id=?",
+                                   (url, secrets_store.encrypt(token), cluster_id))
+                    else:
+                        db.execute("UPDATE clusters SET status='active' WHERE id=?", (cluster_id,))
+                count, concurrency = (3, 1) if cluster['gateway_kind'] == 'qless' else (12, 4)
+                job_log(job_id, '클러스터', 'stdout', f'$ {step["command"]}')
+                result = await run_loadtest(workspace_id, cluster_id, count, concurrency, [cluster['policy']], source='deploy')
+                policy_result = result['policies'][0]
+                step['status'] = 'done' if policy_result['completed'] else 'failed'
+                step['detail'] = ', '.join(f"{row['server']} {row['count']}건" for row in policy_result['servers']) or \
+                    (policy_result['timeline'][0].get('reason') if policy_result['timeline'] else '응답 없음')
+                job_log(job_id, '클러스터', 'info', f"분배 결과: {step['detail']}")
+                save_job(job_id, result={'loadtest': result})
+            else:
+                server = by_id.get(step['server_id'])
+                step['status'], step['detail'] = await run_step(
+                    job_id, workspace_id, step, server, demonstrate,
+                    scripts.get((step['server_id'], step['key'])), keys.get(step['server_id']))
+            step['seconds'] = round(time.monotonic() - started, 2)
+            if step['status'] == 'failed':
+                failed = True
+            elif step['key'] in ('health', 'start') and step['server_id']:
+                with store.connect() as db:
+                    server = by_id[step['server_id']]
+                    endpoint = server.get('endpoint')
+                    if real and server['role'] == 'worker' and not endpoint:
+                        from backend import console_install as install
+                        endpoint = install.worker_url(server)
+                    db.execute("UPDATE servers SET install_state='ready', health='healthy', endpoint=?, last_checked=? WHERE id=?",
+                               (endpoint, store.now(), step['server_id']))
+                    by_id[step['server_id']] = {**server, 'endpoint': endpoint}
+            save_job(job_id, steps)
+    except asyncio.CancelledError:
+        cancelled = True
+        for step in steps:
+            if step['status'] in ('pending', 'running'):
+                step['status'] = 'cancelled'
+        job_log(job_id, '클러스터', 'stderr', '사용자가 작업을 취소했습니다.')
     with store.connect() as db:
-        if failed:
-            failing = next(s for s in steps if s['status'] == 'failed')
-            db.execute("UPDATE clusters SET status='degraded' WHERE id=?", (cluster_id,))
-            if failing['server_id']:
+        if failed or cancelled:
+            failing = next((s for s in steps if s['status'] == 'failed'), None)
+            db.execute("UPDATE clusters SET status=CASE WHEN status='deploying' THEN 'degraded' ELSE status END WHERE id=?", (cluster_id,))
+            if failing and failing['server_id']:
                 db.execute("UPDATE servers SET install_state='failed' WHERE id=?", (failing['server_id'],))
         rules = store.workspace_json(db, workspace_id, 'alert_rules_json', store.DEFAULT_ALERT_RULES)
         if rules['jobs']:
-            store.add_alert(db, workspace_id, 'job', 'critical' if failed else 'info',
-                            '배포 실패' if failed else '배포 완료',
-                            (f"{failing['server']} · {failing['title']} 단계에서 실패했습니다: {failing['detail']}" if failed
-                             else f"{cluster['name']}의 설치와 분배 테스트를 마쳤습니다."), cluster_id)
-    save_job(job_id, steps, 'failed' if failed else 'succeeded')
+            if cancelled:
+                store.add_alert(db, workspace_id, 'job', 'warning', '배포 취소', f"{cluster['name']} 설치 작업을 취소했습니다.", cluster_id)
+            elif failed:
+                store.add_alert(db, workspace_id, 'job', 'critical', '배포 실패',
+                                f"{failing['server']} · {failing['title']} 단계에서 실패했습니다: {failing['detail']}", cluster_id)
+            else:
+                store.add_alert(db, workspace_id, 'job', 'info', '배포 완료',
+                                f"{cluster['name']}의 {'실제 설치' if real else '설치'}와 분배 테스트를 마쳤습니다.", cluster_id)
+    job_log(job_id, '클러스터', 'info', '작업 취소됨' if cancelled else '작업 실패' if failed else '작업 완료')
+    save_job(job_id, steps, 'cancelled' if cancelled else 'failed' if failed else 'succeeded')
 
 
 # ---------- distribution test ----------
@@ -496,22 +675,44 @@ async def evaluate_latency(workspace_id, cluster_id):
 async def probe(server_row, cluster):
     if server_row['fault']:
         return 'down', '장애 주입(테스트) 상태'
-    if cluster['gateway_kind'] == 'qless':
-        return None, None  # filled from the router status in bulk
+    if cluster['gateway_kind'] in ('qless', 'remote'):
+        return None, None  # filled from the router or gateway status in bulk
     if server_row['endpoint']:
         ok, detail = await check_endpoint(server_row['endpoint'])
         return ('healthy' if ok else 'down'), detail
     return 'healthy', '시뮬레이션 서버'
 
 
+def _pct(used, total):
+    return round(100 * used / total, 1) if isinstance(used, (int, float)) and isinstance(total, (int, float)) and total else None
+
+
 async def qless_status(cluster):
+    """{server name: {available, gpu_util, gpu_mem_pct, waiting, running}} from the operating QLess router."""
     try:
         response = await client().post(cluster['gateway_url'].rstrip('/') + '/api/control',
                                        json={'action': 'real_status'}, timeout=6)
         response.raise_for_status()
-        return response.json().get('servers') or {}, None
+        servers = response.json().get('servers') or {}
     except (httpx.HTTPError, ValueError) as error:
         return None, f'QLess 상태 API 응답 없음 ({type(error).__name__})'
+    return {name: {'available': bool(info.get('available')), 'gpu_util': info.get('gpu_utilization_pct'),
+                   'gpu_mem_pct': _pct(info.get('gpu_memory_used_mib'), info.get('gpu_memory_total_mib')),
+                   'waiting': info.get('waiting_requests'), 'running': info.get('running_requests')}
+            for name, info in servers.items() if isinstance(info, dict)}, None
+
+
+async def gateway_status(cluster):
+    """Same shape, from the QLess gateway installed on the cluster's LB server."""
+    try:
+        response = await client().get(cluster['gateway_url'].rstrip('/') + '/status', timeout=6,
+                                      headers={'Authorization': f'Bearer {gateway_token(cluster)}'})
+        response.raise_for_status()
+        workers = response.json().get('workers') or []
+    except (httpx.HTTPError, ValueError, RuntimeError) as error:
+        return None, f'게이트웨이 상태 응답 없음 ({type(error).__name__})'
+    return {w['name']: {'available': bool(w.get('healthy')), 'gpu_util': None, 'gpu_mem_pct': None,
+                        'waiting': None, 'running': w.get('inflight')} for w in workers}, None
 
 
 async def health_pass():
@@ -521,17 +722,26 @@ async def health_pass():
         with store.connect() as db:
             rows = [s for s in store.servers(db, cluster['id']) if s['install_state'] == 'ready']
             rules = store.workspace_json(db, cluster['workspace_id'], 'alert_rules_json', store.DEFAULT_ALERT_RULES)
-        remote, remote_error = (await qless_status(cluster)) if cluster['gateway_kind'] == 'qless' else (None, None)
+        kind = cluster['gateway_kind']
+        remote, remote_error = ((await qless_status(cluster)) if kind == 'qless' else
+                                (await gateway_status(cluster)) if kind == 'remote' else (None, None))
         for row in rows:
             health, detail = await probe(row, cluster)
-            if cluster['gateway_kind'] == 'qless' and health is None:
+            if kind in ('qless', 'remote') and health is None:
                 if row['role'] == 'lb':
-                    health, detail = ('down', remote_error) if remote is None else ('healthy', 'QLess 상태 API 정상')
+                    health, detail = (('down', remote_error) if remote is None else
+                                      ('healthy', 'QLess 상태 API 정상' if kind == 'qless' else '게이트웨이 정상'))
                 else:
                     info = (remote or {}).get(row['name'])
                     health = 'healthy' if info and info.get('available') else 'down' if remote is not None else 'unknown'
                     detail = ('정상 응답' if health == 'healthy' else
-                              '라우터가 사용 불가로 표시' if remote is not None else remote_error)
+                              ('라우터가 사용 불가로 표시' if kind == 'qless' else '게이트웨이가 응답 없음으로 표시')
+                              if remote is not None else remote_error)
+                    if info:
+                        with store.connect() as db:
+                            db.execute('UPDATE servers SET gpu_util=?, gpu_mem_pct=?, waiting=?, running=?, metrics_at=? WHERE id=?',
+                                       (info['gpu_util'], info['gpu_mem_pct'], info['waiting'], info['running'],
+                                        store.now(), row['id']))
             if health == 'down' and row['health'] != 'down':
                 failures[row['id']] = failures.get(row['id'], 0) + 1
                 if failures[row['id']] < rules['down_after_checks']:
@@ -592,20 +802,36 @@ async def monitor_loop():
         await asyncio.sleep(max(3, interval - (time.monotonic() - started)))
 
 
+notify_task = None
+
+
+async def notify_loop():
+    from backend import console_notify
+    while True:
+        try:
+            await console_notify.drain(client())
+        except Exception as error:  # keep delivering later alerts
+            print(f'console notify failed: {error!r}')
+        await asyncio.sleep(2)
+
+
 def ensure_monitor():
-    global monitor_task
+    global monitor_task, notify_task
+    loop = asyncio.get_running_loop()
     if monitor_task is None or monitor_task.done():
-        monitor_task = asyncio.get_running_loop().create_task(monitor_loop())
+        monitor_task = loop.create_task(monitor_loop())
+    if notify_task is None or notify_task.done():
+        notify_task = loop.create_task(notify_loop())
 
 
 async def shutdown(extra_tasks=()):
     """Stop the health loop and running jobs so the server can exit or reload promptly."""
-    global monitor_task, http_client
-    pending = [task for task in [monitor_task, *extra_tasks] if task and not task.done()]
+    global monitor_task, notify_task, http_client
+    pending = [task for task in [monitor_task, notify_task, *extra_tasks] if task and not task.done()]
     for task in pending:
         task.cancel()
     await asyncio.gather(*pending, return_exceptions=True)
-    monitor_task = None
+    monitor_task = notify_task = None
     if http_client is not None:
         await http_client.aclose()
         http_client = None
