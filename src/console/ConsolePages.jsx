@@ -101,7 +101,7 @@ function ServerForm({initial, me, onSubmit, onCancel, submitLabel, lockRole}) {
     </div>
     <div className="console-row">
       <label>SSH 포트<input type="number" min="1" max="65535" value={form.ssh_port} onChange={set('ssh_port', Number)} required/></label>
-      <label>SSH 사용자<input value={form.ssh_user} onChange={set('ssh_user')} required pattern="[a-z_][a-z0-9_-]*" maxLength={32}/></label>
+      <label>SSH 사용자<input value={form.ssh_user} onChange={set('ssh_user')} required pattern={'[a-z_][a-z0-9_\\-]*'} maxLength={32}/></label>
       {form.role === 'worker' && <>
         <label>GPU<select value={form.gpu} onChange={set('gpu')}>{me.gpus.map(g => <option key={g}>{g}</option>)}</select></label>
         <label>GPU 수<input type="number" min="1" max="16" value={form.gpu_count} onChange={set('gpu_count', Number)}/></label>
@@ -385,6 +385,50 @@ export function PlaygroundPage({cluster, me}) {
 
 // ---------- alerts ----------
 
+const OPS_API = `${import.meta.env.BASE_URL}api/monitoring-local/ops`
+
+function OpsInsights() {
+  const [window_, setWindow] = useState('24h'), [source, setSource] = useState('local'), [data, setData] = useState(undefined), [open, setOpen] = useState(null)
+  useEffect(() => {
+    let alive = true
+    fetch(`${OPS_API}/overview`, {method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({source, window: window_})})
+      .then(r => r.ok ? r.json() : null).catch(() => null).then(value => { if (alive) setData(value) })
+    return () => { alive = false }
+  }, [window_, source])
+  if (data === null) return null
+  async function download() {
+    const response = await fetch(`${OPS_API}/briefing.md`, {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({source, window: window_})})
+    if (!response.ok) return
+    const url = URL.createObjectURL(await response.blob())
+    const link = Object.assign(document.createElement('a'), {href: url, download: `qless-briefing-${window_}.md`})
+    document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+  const fresh = data?.freshness
+  return <section className="routing-analysis-card">
+    <div className="console-heading"><div><h3>운영 기록 이상 징후</h3><p>QLess 운영 DB의 상태 샘플(3초 간격)과 요청 기록을 규칙으로 판정합니다. 짧은 순간 이상은 무시하고, 여러 서버에서 동시에 생긴 이상은 하나로 묶습니다.</p></div>
+      <div className="console-actions">
+        <label>데이터<select value={source} onChange={e => setSource(e.target.value)}><option value="local">운영 기록</option><option value="example">예시 데이터</option></select></label>
+        <div className="console-segment">{[['6h', '6시간'], ['24h', '24시간'], ['7d', '7일']].map(([key, label]) => <button key={key} type="button" aria-pressed={window_ === key} onClick={() => setWindow(key)}>{label}</button>)}</div>
+        <button type="button" className="console-secondary" onClick={download} disabled={!data?.range}>브리핑 내려받기</button>
+      </div></div>
+    {data === undefined ? <p className="console-muted">판정 중…</p> : <>
+      <p className={fresh.status === 'live' ? 'console-notice' : 'console-error'}>데이터 상태: {fresh.label}{fresh.newest ? ` · 마지막 기록 ${when(fresh.newest)}` : ''}{data.range ? ` · 판정 구간 ${data.range}` : ''}</p>
+      {data.servers.length > 0 && <div className="routing-analysis-table console-table"><table>
+        <thead><tr><th scope="col">서버</th><th scope="col">마지막 상태</th><th scope="col">가용률</th><th scope="col">평균 GPU 사용률</th><th scope="col">최대 대기</th><th scope="col">열린 경보</th></tr></thead>
+        <tbody>{data.servers.map(s => <tr key={s.name}><th scope="row">{s.name}</th><td><Chip kind={s.healthy ? 'ok' : 'bad'}>{s.healthy ? '정상' : '응답 없음'}</Chip></td>
+          <td>{number(s.availability_pct)}%</td><td>{s.avg_gpu_utilization == null ? '—' : `${number(s.avg_gpu_utilization)}%`}</td><td>{number(s.peak_waiting)}건</td><td>{s.open_alerts}</td></tr>)}</tbody>
+      </table></div>}
+      <p className="console-muted">긴급 {data.counts.critical} · 주의 {data.counts.warning} · 참고 {data.counts.info}</p>
+      <ul className="console-alerts">{data.alerts.slice(0, 12).map(a => <li key={a.id}>
+        <Chip kind={SEVERITY[a.severity]?.[1]}>{a.severity_label}</Chip>
+        <div><strong>{a.title}</strong><p>{a.summary}</p><small>{a.when}{a.evidence.length ? ` · ${a.evidence.map(e => `${e.label} ${e.value}`).join(' · ')}` : ''}</small>
+          {open === a.id && <ol className="console-checks">{a.checks.map((step, i) => <li key={i}>{step}</li>)}</ol>}</div>
+        <div className="console-row-actions">{a.checks.length > 0 && <button type="button" aria-expanded={open === a.id} onClick={() => setOpen(open === a.id ? null : a.id)}>점검 순서</button>}</div>
+      </li>)}</ul>
+    </>}
+  </section>
+}
+
 export function AlertsPage({refresh}) {
   const action = useAction()
   const [filter, setFilter] = useState('open'), [data, setData] = useState(null), [rules, setRules] = useState(null)
@@ -407,6 +451,7 @@ export function AlertsPage({refresh}) {
         </div>
       </li>)}</ul> : <p className="console-muted">{filter === 'open' ? '처리할 알림이 없습니다.' : '알림이 없습니다.'}</p>)}
     </section>
+    <OpsInsights/>
     {rules && <section className="routing-analysis-card">
       <h3>알림 규칙</h3>
       <p>알림은 페이지 안에서만 표시합니다. 상태 확인 주기마다 모든 운영 중 클러스터를 점검합니다.</p>
@@ -419,6 +464,7 @@ export function AlertsPage({refresh}) {
           <label>지연 기준 (최근 50건 P95, ms)<input type="number" min="200" max="300000" value={rules.latency_p95_ms} onChange={e => setRules({...rules, latency_p95_ms: Number(e.target.value)})}/></label>
           <label>오류율 기준 (%)<input type="number" min="1" max="100" value={rules.error_rate_pct} onChange={e => setRules({...rules, error_rate_pct: Number(e.target.value)})}/></label>
           <label>상태 확인 주기 (초)<input type="number" min="3" max="600" value={rules.health_interval_seconds} onChange={e => setRules({...rules, health_interval_seconds: Number(e.target.value)})}/></label>
+          <label>장애 판정 연속 실패 (회)<input type="number" min="1" max="10" value={rules.down_after_checks} onChange={e => setRules({...rules, down_after_checks: Number(e.target.value)})}/></label>
         </div>
         <div className="console-actions"><button className="console-primary" disabled={Boolean(action.busy)}>규칙 저장</button></div>
       </form>
@@ -467,6 +513,7 @@ export function KnowledgePage({clusters}) {
       <Feedback action={action}/>
       {answer && <article className="console-rag" aria-live="polite">
         <p className="console-muted">{answer.question} · {answer.mode === 'llm' ? `${answer.served_by.cluster} · ${answer.served_by.server} 모델이 생성` : answer.mode === 'extractive' ? '근거 문장 발췌' : '안내'}</p>
+        {answer.fallback_reason && <p className="console-error">모델 생성에 실패해 근거 발췌로 답했습니다: {answer.fallback_reason}</p>}
         <div className="console-answer">{renderAnswer(answer.answer)}</div>
         {answer.hits.length > 0 && <ol className="console-hits">{answer.hits.map((hit, i) => <li key={i}>
           <strong>[{i + 1}] {hit.title}</strong> <small>{hit.source}{hit.sample ? ' · 샘플' : ''} · 관련도 {number(hit.score)}</small>

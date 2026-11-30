@@ -833,6 +833,9 @@ async def lifespan(app):
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        if os.environ.get('AICAP_CONSOLE') == '1':
+            from backend import console_api, console_engine
+            await console_engine.shutdown(list(console_api.tasks))
 
 
 app = FastAPI(title="AICAP simulation API", lifespan=lifespan)

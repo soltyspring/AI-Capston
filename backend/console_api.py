@@ -15,6 +15,7 @@ from backend import console_store as store
 
 COOKIE = 'qless_console'
 QLESS_URL = os.environ.get('AICAP_QLESS_URL', 'https://qless.bluecl.cloud/aicap')
+QLESS_PROMPT_LIMIT = 990  # the QLess control API accepts prompts up to 1,000 characters
 EMAIL = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
 HOST = re.compile(r'^[A-Za-z0-9.\-:\[\]]{1,253}$')
 NAME = re.compile(r'^[A-Za-z0-9가-힣_.\- ]{1,40}$')
@@ -104,6 +105,7 @@ class AlertRules(BaseModel):
     error_rate_pct: int = Field(default=10, ge=1, le=100)
     jobs: bool = True
     health_interval_seconds: int = Field(default=10, ge=3, le=600)
+    down_after_checks: int = Field(default=2, ge=1, le=10)
 
 
 class ClusterIn(BaseModel):
@@ -308,6 +310,7 @@ def report_data(db, session, days):
 def router():
     api = APIRouter(prefix='/api/console', include_in_schema=False)
     store.init()
+    engine.recover_interrupted_jobs()
 
     @api.post('/auth/signup')
     def signup(body: Signup, response: Response, request: Request):
@@ -663,18 +666,21 @@ def router():
         if not hits:
             return {'answer': '질문과 관련된 문서를 찾지 못했습니다. 다른 표현으로 물어보거나 문서를 추가해 주세요.',
                     'mode': 'no_match', 'hits': []}
-        answer, mode, served = None, 'extractive', None
+        answer, mode, served, fallback = None, 'extractive', None, None
         if target:
+            limit = QLESS_PROMPT_LIMIT if target['gateway_kind'] == 'qless' else None
             try:
-                result = await engine.dispatch(session['workspace_id'], target['id'], rag.prompt_for(body.question, hits),
-                                               source='rag', max_tokens=320)
+                result = await engine.dispatch(session['workspace_id'], target['id'],
+                                               rag.prompt_for(body.question, hits, total=limit), source='rag', max_tokens=320)
                 if result['status'] == 'completed' and result['answer'] and not result['simulated']:
                     answer, mode, served = result['answer'].strip(), 'llm', {'cluster': target['name'], 'server': result['server']}
-            except RuntimeError:
-                pass
+                else:
+                    fallback = result.get('detail') or result.get('answer') or '모델 응답이 비어 있습니다.'
+            except RuntimeError as error:
+                fallback = str(error)
         if answer is None:
             answer = rag.extractive(body.question, hits) or hits[0]['text'][:300] + ' [1]'
-        return {'answer': answer, 'mode': mode, 'served_by': served,
+        return {'answer': answer, 'mode': mode, 'served_by': served, 'fallback_reason': fallback,
                 'hits': [{k: h[k] for k in ('title', 'source', 'text', 'score', 'sample', 'doc_id')} for h in hits]}
 
     # report

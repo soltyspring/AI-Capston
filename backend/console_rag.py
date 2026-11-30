@@ -154,17 +154,26 @@ def _extract(question, hits, floor):
     return '\n'.join(lines)
 
 
-def prompt_for(question, hits, limit=1800):
+INSTRUCTION = ('당신은 AI 서버 운영 보조입니다. 아래 근거만 사용해 한국어로 3~5문장 답하세요. '
+               '문장 끝에 사용한 근거 번호를 [1]처럼 붙이고, 근거에 없는 내용은 "근거 없음"이라고 말하세요.\n\n')
+
+
+def prompt_for(question, hits, limit=1800, total=None):
+    """Grounded prompt; `total` caps the whole prompt for gateways with an input limit."""
+    tail = f'\n\n질문: {question}\n답변:'
+    budget = limit
+    if total:
+        budget = min(limit, total - len(INSTRUCTION) - len(tail))
     context, used = [], 0
     for n, hit in enumerate(hits, 1):
-        text = hit['text'][:max(200, limit - used)]
-        used += len(text)
-        context.append(f'[{n}] {hit["title"]}\n{text}')
-        if used >= limit:
+        header = f'[{n}] {hit["title"]}\n'
+        room = budget - used - len(header) - 2
+        if room < 60:
             break
-    return ('당신은 AI 서버 운영 보조입니다. 아래 근거만 사용해 한국어로 3~5문장 답하세요. '
-            '문장 끝에 사용한 근거 번호를 [1]처럼 붙이고, 근거에 없는 내용은 "근거 없음"이라고 말하세요.\n\n'
-            + '\n\n'.join(context) + f'\n\n질문: {question}\n답변:')
+        text = hit['text'][:room]
+        used += len(header) + len(text) + 2
+        context.append(header + text)
+    return INSTRUCTION + '\n\n'.join(context) + tail
 
 
 SAMPLE_DOCUMENTS = [

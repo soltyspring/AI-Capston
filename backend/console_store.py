@@ -66,6 +66,7 @@ DEFAULT_PROFILE = {
 DEFAULT_ALERT_RULES = {
     'server_down': True, 'server_recovered': True, 'latency': True, 'latency_p95_ms': 8000,
     'error_rate': True, 'error_rate_pct': 10, 'jobs': True, 'health_interval_seconds': 10,
+    'down_after_checks': 2,
 }
 
 
@@ -180,7 +181,7 @@ def cluster(db, workspace_id, cluster_id):
 
 
 def servers(db, cluster_id):
-    return [row(item) for item in db.execute('SELECT * FROM servers WHERE cluster_id=? ORDER BY role DESC, id',
+    return [row(item) for item in db.execute("SELECT * FROM servers WHERE cluster_id=? ORDER BY role='lb' DESC, id",
                                              (cluster_id,))]
 
 

@@ -22,6 +22,7 @@ class ConsoleTestCase(TestCase):
         self.enterContext(patch.object(store, 'DB_PATH', folder / 'console.db'))
         self.enterContext(patch.object(engine, 'SIM_SPEED', 0.001))
         engine.states.clear()
+        engine.failures.clear()
         engine.http_client = None
         engine.monitor_task = None
         console_api.failures.clear()
@@ -54,7 +55,9 @@ class ConsoleTestCase(TestCase):
         return cluster, self.wait_job(job['job_id'])
 
     def health_pass(self):
-        self.assertEqual(self.client.post(f"/api/console/servers/{self.any_server}/check", headers=H).status_code, 200)
+        # Two checks: a server is declared down only after consecutive failures.
+        for _ in range(2):
+            self.assertEqual(self.client.post(f"/api/console/servers/{self.any_server}/check", headers=H).status_code, 200)
 
 
 class AuthTests(ConsoleTestCase):
@@ -394,6 +397,24 @@ class RagUnitTests(TestCase):
 
 
 class EngineUnitTests(TestCase):
+    def test_shared_client_never_replays_upstream_cookies(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request.headers.get('cookie'))
+            return httpx.Response(200, headers={'set-cookie': 'sid=visitor; Path=/'}, json={})
+
+        async def run():
+            engine.http_client = None
+            client = engine.client()
+            client._transport = httpx.MockTransport(handler)
+            await client.get('http://qless.test/a')
+            await client.get('http://qless.test/b')
+            await engine.shutdown()
+        asyncio.run(run())
+        self.assertEqual(seen, [None, None])
+        self.assertIsNone(engine.http_client)
+
     def test_token_prediction_reacts_to_length_cues(self):
         self.assertLess(engine.predict_tokens('한 문장으로 답해줘'), engine.predict_tokens('단계별로 자세히 설명해줘'))
         self.assertGreaterEqual(engine.predict_tokens('항목 20개를 알려줘'), 900)
@@ -416,3 +437,63 @@ class EngineUnitTests(TestCase):
         pick, reason = engine.choose({'max_per_server': 2}, 'qless_predicted', rows, state)
         self.assertIsNone(pick)
         self.assertIn('대기', reason)
+
+
+class FlapTests(ConsoleTestCase):
+    def test_single_failed_check_does_not_alert(self):
+        self.signup()
+        cluster, _ = self.deployed_demo()
+        worker = next(s for s in cluster['servers'] if s['role'] == 'worker')
+        self.client.post(f"/api/console/servers/{worker['id']}/fault", headers=H, json={'on': True})
+        self.client.post(f"/api/console/servers/{worker['id']}/check", headers=H)
+        server = next(s for s in self.client.get('/api/console/clusters').json()[0]['servers'] if s['id'] == worker['id'])
+        self.assertEqual(server['health'], 'healthy')
+        self.assertTrue(server['health_detail'].startswith('확인 실패 1회'))
+        self.client.post(f"/api/console/servers/{worker['id']}/fault", headers=H, json={'on': False})
+        self.client.post(f"/api/console/servers/{worker['id']}/check", headers=H)
+        self.client.post(f"/api/console/servers/{worker['id']}/fault", headers=H, json={'on': True})
+        self.client.post(f"/api/console/servers/{worker['id']}/check", headers=H)  # streak restarted at 1
+        kinds = [a['kind'] for a in self.client.get('/api/console/alerts').json()['alerts']]
+        self.assertNotIn('server_down', kinds)
+        self.client.post(f"/api/console/servers/{worker['id']}/check", headers=H)
+        kinds = [a['kind'] for a in self.client.get('/api/console/alerts').json()['alerts']]
+        self.assertIn('server_down', kinds)
+
+
+class PromptLimitTests(TestCase):
+    def test_total_cap_keeps_question_and_citation_markers(self):
+        hits = [{'title': f'문서{i}', 'text': '가나다 ' * 400} for i in range(4)]
+        prompt = rag.prompt_for('서버 무응답 대응 절차는?', hits, total=990)
+        self.assertLessEqual(len(prompt), 990)
+        self.assertIn('[1] 문서0', prompt)
+        self.assertTrue(prompt.endswith('질문: 서버 무응답 대응 절차는?\n답변:'))
+
+
+class StatusOutageTests(ConsoleTestCase):
+    def test_unreachable_status_api_keeps_last_state_without_duplicate_alerts(self):
+        self.signup()
+        state = {'up': True}
+
+        def handler(request):
+            body = json.loads(request.content)
+            if body['action'] == 'real_status':
+                if not state['up']:
+                    return httpx.Response(502)
+                return httpx.Response(200, json={'servers': {'ai': {'available': True}, 'ai1': {'available': False},
+                                                             'ai2': {'available': True}}})
+            return httpx.Response(200, text=json.dumps({'event': 'complete', 'server_id': 'ai'}) + '\n')
+        engine.http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        cluster = self.client.post('/api/console/clusters/preset/qless', headers=H).json()
+        self.wait_job(self.client.post(f"/api/console/clusters/{cluster['id']}/deploy", headers=H, json={'demonstrate': False}).json()['job_id'])
+        self.any_server = cluster['servers'][0]['id']
+        self.health_pass()
+        state['up'] = False
+        self.health_pass()
+        servers = {s['name']: s for s in self.client.get('/api/console/clusters').json()[0]['servers']}
+        self.assertEqual(servers['ai1']['health'], 'down')
+        self.assertTrue(servers['ai1']['health_detail'].startswith('상태 확인 불가'))
+        self.assertEqual(servers['qless-lb']['health'], 'down')  # the router itself is unreachable
+        state['up'] = True
+        self.health_pass()
+        downs = [a for a in self.client.get('/api/console/alerts').json()['alerts'] if a['kind'] == 'server_down']
+        self.assertEqual(sorted(a['server_name'] for a in downs), ['ai1', 'qless-lb'])

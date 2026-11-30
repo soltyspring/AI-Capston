@@ -41,10 +41,16 @@ SAMPLE_PROMPTS = [
 http_client = None
 
 
+class _NoCookies(httpx.Cookies):
+    def extract_cookies(self, response):  # never remember upstream session cookies
+        return None
+
+
 def client():
     global http_client
     if http_client is None:
         http_client = httpx.AsyncClient(timeout=httpx.Timeout(120, connect=4), trust_env=False)
+        http_client._cookies = _NoCookies()  # the public setter re-wraps into a plain jar
     return http_client
 
 
@@ -212,6 +218,8 @@ async def dispatch_qless(workspace_id, cluster, prompt, source):
     started = time.monotonic()
     routed, text, output, status, detail = {}, [], None, 'completed', None
     try:
+        # A fresh cookie jar per request: the QLess API keys visitor sessions by cookie, and the
+        # console must not chain unrelated prompts into one visitor conversation.
         async with client().stream('POST', f'{url}/api/control', json={'action': 'real_stream', 'prompt': prompt},
                                    timeout=180) as response:
             if response.status_code >= 400:
@@ -524,14 +532,31 @@ async def health_pass():
                     health = 'healthy' if info and info.get('available') else 'down' if remote is not None else 'unknown'
                     detail = ('정상 응답' if health == 'healthy' else
                               '라우터가 사용 불가로 표시' if remote is not None else remote_error)
+            if health == 'down' and row['health'] != 'down':
+                failures[row['id']] = failures.get(row['id'], 0) + 1
+                if failures[row['id']] < rules['down_after_checks']:
+                    # One failed check is often a blip; wait for the next one before alerting.
+                    with store.connect() as db:
+                        db.execute('UPDATE servers SET health_detail=?, last_checked=? WHERE id=?',
+                                   (f"확인 실패 {failures[row['id']]}회 · {detail}", store.now(), row['id']))
+                    continue
+            elif health != 'unknown':
+                failures.pop(row['id'], None)
             with store.connect() as db:
+                if health == 'unknown':
+                    # The check itself failed (status API unreachable): keep the last known state.
+                    db.execute('UPDATE servers SET health_detail=?, last_checked=? WHERE id=?',
+                               (f'상태 확인 불가 · {detail}', store.now(), row['id']))
+                    continue
                 db.execute('UPDATE servers SET health=?, health_detail=?, last_checked=? WHERE id=?',
                            (health, detail, store.now(), row['id']))
-                if health == row['health'] or health == 'unknown':
+                if health == row['health']:
                     continue
                 if health == 'down':
                     lb = row['role'] == 'lb'
-                    if rules['server_down']:
+                    already = db.execute("SELECT 1 FROM alerts WHERE server_id=? AND kind='server_down' AND status!='resolved'",
+                                         (row['id'],)).fetchone()
+                    if rules['server_down'] and not already:
                         store.add_alert(db, cluster['workspace_id'], 'server_down', 'critical',
                                         f"{'로드밸런서' if lb else '서버'} {row['name']} 응답 없음",
                                         (f"{cluster['name']}의 로드밸런서가 응답하지 않아 모든 요청이 중단될 수 있습니다. "
@@ -551,6 +576,7 @@ async def health_pass():
 
 
 monitor_task = None
+failures = {}
 
 
 async def monitor_loop():
@@ -570,3 +596,25 @@ def ensure_monitor():
     global monitor_task
     if monitor_task is None or monitor_task.done():
         monitor_task = asyncio.get_running_loop().create_task(monitor_loop())
+
+
+async def shutdown(extra_tasks=()):
+    """Stop the health loop and running jobs so the server can exit or reload promptly."""
+    global monitor_task, http_client
+    pending = [task for task in [monitor_task, *extra_tasks] if task and not task.done()]
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
+    monitor_task = None
+    if http_client is not None:
+        await http_client.aclose()
+        http_client = None
+
+
+def recover_interrupted_jobs():
+    """Jobs cut off by a restart are marked failed instead of spinning forever."""
+    with store.connect() as db:
+        db.execute("UPDATE jobs SET status='failed', finished_at=?, result_json=COALESCE(result_json, ?) "
+                   "WHERE status IN ('queued','running')",
+                   (store.now(), json.dumps({'error': '서버 재시작으로 작업이 중단되었습니다. 다시 실행해 주세요.'}, ensure_ascii=False)))
+        db.execute("UPDATE clusters SET status='degraded' WHERE status='deploying'")
