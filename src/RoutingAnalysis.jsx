@@ -2,6 +2,10 @@ import React, {useEffect, useState} from 'react'
 import './routing-analysis.css'
 import lengthComparison from './output-length-comparison.json'
 
+const MonitoringAssistant = import.meta.env.DEV && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
+  ? React.lazy(() => import('./MonitoringAssistant.jsx'))
+  : null
+
 const controlApi = `${import.meta.env.BASE_URL}api/control`
 const policyLabels = {linucb:'LinUCB',round_robin:'Round Robin',shortest_predicted:'예상 완료 시간 최소'}
 
@@ -337,6 +341,7 @@ export default function RoutingAnalysis() {
       <h2 id="routing-analysis-title">로드밸런서 상세 분석</h2>
       <small>실측값과 추정값을 구분해 표시합니다.</small>
     </section>
+    {MonitoringAssistant && <React.Suspense fallback={null}><MonitoringAssistant/></React.Suspense>}
     <section className="routing-analysis-card">
       <h3>운영 기록 · 실측</h3>
       <p>요청 기록과 GPU 서버 자원을 3초마다 저장합니다. 질문 원문은 기록하지 않습니다.</p>

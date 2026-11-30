@@ -100,6 +100,39 @@ npm run build
 공개 시연: [bluecl.cloud/aicap](https://bluecl.cloud/aicap/). EC2의 개발 포트 접근은 본인 IP로 제한하세요.
 Vite가 `/api`를 로컬 8000 포트로 전달합니다. 프로덕션 배포에는 리버스 프록시가 필요합니다.
 
+### 상세 분석: 로컬 운영 챗봇과 PDF
+
+저장소 루트에서 Windows PowerShell을 열고 백엔드를 실행합니다.
+
+```powershell
+python -m venv .venv
+.venv/Scripts/python.exe -m pip install -r backend/requirements-monitoring-local.txt
+$env:AICAP_LOCAL_MONITOR = '1'
+$env:AICAP_TRACE = 'data/demo.jsonl'
+$env:AICAP_TRAIN = '0'
+.venv/Scripts/python.exe -m uvicorn backend.api:app --host 127.0.0.1 --port 8000 --no-proxy-headers
+```
+
+별도 터미널에서 프론트엔드를 실행합니다.
+
+```powershell
+npm ci
+npm run dev:local
+```
+
+`http://127.0.0.1:5173/#analysis`의 **운영 챗봇과 리포트**에서 대기·첫 응답·완료 시간, 오류, 요청 수를 질문할 수 있습니다. 운영 기록이 없다면 데이터 출처를 **예시 데이터**로 바꿔서 체험하세요. 일간·주간·월간은 각각 최근 24시간·7일·30일을 집계하며, 미리보기에서 PDF를 내려받을 수 있습니다. 운영 기록은 `AICAP_MONITOR_DB`에 설정한 SQLite 경로에서 읽습니다. 예시 수치는 DB에 기록되지 않습니다.
+
+로컬 챗봇은 정해진 한국어 표현을 처리하고 외부 모델 API를 호출하지 않습니다. 운영 챗봇 UI는 루프백 주소의 Vite 개발 모드에만 표시되며, 백엔드 경로도 위 환경 변수를 켠 경우에만 등록됩니다.
+
+실제 QLess 이력을 분석하려면 권한이 있는 접속 환경에서 BlueCL 운영 DB의 필요한 통계 필드만 읽기 전용으로 가져옵니다. 스냅샷은 사용자 홈에 저장되며, 이 경로는 로컬 수집기의 DB와 별도로 유지합니다.
+
+```powershell
+.venv/Scripts/python.exe tools/snapshot_qless_monitor.py --host "<계정>@<QLess 호스트>" --identity "<SSH 개인 키 경로>"
+$env:AICAP_MONITOR_SNAPSHOT = "$env:USERPROFILE/.local/share/aicap/data/qless-ops-snapshot.sqlite3"
+```
+
+위 변수를 사용해 백엔드를 실행한 후 출처를 **로컬 운영 기록**으로 선택합니다. 새 운영 이력을 반영하려면 스냅샷 명령을 다시 실행합니다. 보고서에 스냅샷 시각과 실제 관측 범위가 표시됩니다.
+
 ## 구조
 
 ```text

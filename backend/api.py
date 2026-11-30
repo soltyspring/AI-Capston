@@ -851,6 +851,10 @@ async def lifespan(app):
 
 app = FastAPI(title="AICAP simulation API", lifespan=lifespan)
 
+if os.environ.get('AICAP_LOCAL_MONITOR') == '1':
+    from backend.monitoring_local import router_for
+    app.include_router(router_for(Path(os.environ.get('AICAP_MONITOR_SNAPSHOT') or MONITOR_DB)))
+
 
 class Control(BaseModel):
     action: str
