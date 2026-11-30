@@ -1,0 +1,10 @@
+[Unit]
+Description=QLess console database backup
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/aicap/console.env
+WorkingDirectory=%h/.local/share/aicap/current
+ExecStart=%h/.local/share/aicap/venv/bin/python tools/console_backup.py --out %h/.local/share/aicap/backups --keep 14
+UMask=0077
+NoNewPrivileges=true

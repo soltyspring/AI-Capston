@@ -1,15 +1,18 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react'
-import {Bell, BookOpenText, Boxes, ClipboardList, FileText, Gauge, LogOut, MessageSquareText, Rocket, Settings, Siren, X} from 'lucide-react'
+import {Bell, BookOpenText, Boxes, ClipboardList, FileText, Gauge, KeyRound, LogOut, MessageSquareText, Plug, Rocket, Settings, Siren, Users, X} from 'lucide-react'
 import {call, SEVERITY, when} from './api.js'
 import {AlertsPage, ClustersPage, DeployPage, KnowledgePage, LoadTestPage, OverviewPage, PlaygroundPage, ReportPage, SettingsPage} from './ConsolePages.jsx'
+import {ApiKeysPage, IntegrationsPage, InvitePage, TeamPage} from './ConsoleTeam.jsx'
 import '../routing-analysis.css'
 import './console.css'
 
 export const TABS = [
   ['overview', '시작하기', Gauge], ['clusters', '클러스터·서버', Boxes], ['deploy', '설치·배포', Rocket],
   ['loadtest', '분배 테스트', ClipboardList], ['playground', 'AI 요청', MessageSquareText], ['alerts', '알림', Siren],
-  ['knowledge', '지식베이스 RAG', BookOpenText], ['report', '운영 보고서', FileText], ['settings', '회사·보고서 정보', Settings],
+  ['knowledge', '지식베이스 RAG', BookOpenText], ['report', '운영 보고서', FileText], ['team', '팀원', Users],
+  ['integrations', '연동·알림 채널', Plug], ['apikeys', 'API 키', KeyRound], ['settings', '회사·보고서 정보', Settings],
 ]
+const inviteToken = () => (window.location.hash.match(/^#console\/invite\/([A-Za-z0-9_-]{20,100})$/) || [])[1]
 const tabFromHash = () => {
   const id = window.location.hash.replace(/^#console\/?/, '')
   return TABS.some(([key]) => key === id) ? id : 'overview'
@@ -19,13 +22,26 @@ export const go = tab => { window.location.hash = `#console/${tab}` }
 function AuthScreen({onDone}) {
   const [mode, setMode] = useState('signup')
   const [form, setForm] = useState({company: '', name: '', title: '', email: '', password: ''})
-  const [error, setError] = useState(''), [busy, setBusy] = useState(false)
+  const [error, setError] = useState(''), [busy, setBusy] = useState(false), [config, setConfig] = useState({signup: 'open'})
+  const captcha = useRef(null), widget = useRef(null)
   const set = key => event => setForm(previous => ({...previous, [key]: event.target.value}))
+  useEffect(() => { call('/auth/config').then(value => { setConfig(value); if (value.signup !== 'open') setMode('login') }).catch(() => {}) }, [])
+  useEffect(() => {
+    if (!config.turnstile_site_key || mode !== 'signup') return
+    const render = () => { if (window.turnstile && captcha.current && !widget.current) widget.current = window.turnstile.render(captcha.current, {sitekey: config.turnstile_site_key}) }
+    if (window.turnstile) render()
+    else if (!document.getElementById('cf-turnstile')) {
+      const script = Object.assign(document.createElement('script'), {id: 'cf-turnstile', src: 'https://challenges.cloudflare.com/turnstile/v0/api.js', async: true, onload: render})
+      document.head.append(script)
+    }
+    return () => { if (widget.current && window.turnstile) { window.turnstile.remove(widget.current); widget.current = null } }
+  }, [config.turnstile_site_key, mode])
   async function submit(event) {
     event.preventDefault()
     setBusy(true); setError('')
     try {
-      await call(mode === 'signup' ? '/auth/signup' : '/auth/login', {body: mode === 'signup' ? form : {email: form.email, password: form.password}})
+      const token = widget.current && window.turnstile ? window.turnstile.getResponse(widget.current) : ''
+      await call(mode === 'signup' ? '/auth/signup' : '/auth/login', {body: mode === 'signup' ? {...form, captcha: token || ''} : {email: form.email, password: form.password}})
       onDone()
     } catch (e) { setError(e.message) } finally { setBusy(false) }
   }
@@ -43,7 +59,7 @@ function AuthScreen({onDone}) {
     </div>
     <form className="console-form console-auth-form" onSubmit={submit}>
       <div className="console-segment" role="tablist" aria-label="로그인 또는 가입">
-        {[['signup', '무료로 시작하기'], ['login', '로그인']].map(([key, label]) =>
+        {[['signup', '무료로 시작하기'], ['login', '로그인']].filter(([key]) => key === 'login' || config.signup === 'open').map(([key, label]) =>
           <button key={key} type="button" role="tab" aria-selected={mode === key} onClick={() => {setMode(key); setError('')}}>{label}</button>)}
       </div>
       {mode === 'signup' && <>
@@ -52,10 +68,22 @@ function AuthScreen({onDone}) {
       </>}
       {field('email', '업무용 이메일', {type: 'email', autoComplete: 'email', maxLength: 120})}
       {field('password', '비밀번호', {type: 'password', minLength: 8, maxLength: 128, autoComplete: mode === 'signup' ? 'new-password' : 'current-password', placeholder: mode === 'signup' ? '8자 이상' : undefined})}
+      {mode === 'signup' && <label className="console-honeypot" aria-hidden="true">웹사이트<input tabIndex={-1} autoComplete="off" value={form.website || ''} onChange={set('website')}/></label>}
+      {mode === 'signup' && config.turnstile_site_key && <div ref={captcha}/>}
+      {config.signup !== 'open' && <p className="console-muted">{config.signup === 'invite' ? '새 가입은 초대 링크로만 받습니다.' : '지금은 새 가입을 받지 않습니다.'}</p>}
       {error && <p className="console-error" role="alert">{error}</p>}
       <button className="console-primary" disabled={busy}>{busy ? '처리 중…' : mode === 'signup' ? '가입하고 콘솔 열기' : '로그인'}</button>
     </form>
   </section>
+}
+
+function WorkspacePicker({current, onSwitched}) {
+  const [items, setItems] = useState([])
+  useEffect(() => { call('/workspaces').then(setItems).catch(() => {}) }, [])
+  return <label className="console-cluster-pick">회사
+    <select value={current} onChange={async event => { await call('/workspaces/switch', {body: {workspace_id: Number(event.target.value)}}); onSwitched() }}>
+      {items.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+    </select></label>
 }
 
 function Toasts({items, close}) {
@@ -118,6 +146,8 @@ export default function ConsoleApp() {
     setMe(null); setClusters([]); latest.current = null; setRecent([]); setState('auth')
   }
 
+  const token = inviteToken()
+  if (token && state !== 'loading') return <div className="routing-analysis console"><InvitePage token={token} signedIn={state === 'ready'} onDone={() => {setState('loading'); refresh()}}/></div>
   if (state === 'loading') return <div className="routing-analysis console"><p className="console-muted">콘솔을 불러오는 중입니다…</p></div>
   if (state === 'error') return <div className="routing-analysis console"><section className="routing-analysis-card"><h3>콘솔에 연결할 수 없습니다</h3><p>{error}</p><button className="console-primary" onClick={() => {setState('loading'); refresh()}}>다시 시도</button></section></div>
   if (state === 'auth') return <div className="routing-analysis console"><AuthScreen onDone={() => {setState('loading'); refresh()}}/></div>
@@ -125,15 +155,17 @@ export default function ConsoleApp() {
   const cluster = clusters.find(c => c.id === clusterId) || null
   const shared = {me, clusters, cluster, clusterId, setClusterId, refresh}
   const Page = {overview: OverviewPage, clusters: ClustersPage, deploy: DeployPage, loadtest: LoadTestPage, playground: PlaygroundPage,
-    alerts: AlertsPage, knowledge: KnowledgePage, report: ReportPage, settings: SettingsPage}[tab]
+    alerts: AlertsPage, knowledge: KnowledgePage, report: ReportPage, settings: SettingsPage, team: TeamPage,
+    integrations: IntegrationsPage, apikeys: ApiKeysPage}[tab]
   return <div className="routing-analysis console">
     <section className="routing-analysis-intro console-top">
       <div>
         <span className="routing-analysis-kicker">{me.user.workspace} · {me.user.plan === 'trial' ? '체험판' : me.user.plan}</span>
         <h2>QLess 솔루션 콘솔</h2>
-        <small>{me.user.name}{me.user.title ? ` · ${me.user.title}` : ''} · {me.user.email}</small>
+        <small>{me.user.name}{me.user.title ? ` · ${me.user.title}` : ''} · {me.user.email} · 권한 {me.user.role_label}</small>
       </div>
       <div className="console-top-actions">
+        {me.workspaces > 1 && <WorkspacePicker current={me.user.workspace_id} onSwitched={() => {setState('loading'); refresh()}}/>}
         {clusters.length > 0 && <label className="console-cluster-pick">클러스터
           <select value={clusterId ?? ''} onChange={event => setClusterId(Number(event.target.value))}>
             {clusters.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}

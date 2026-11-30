@@ -56,7 +56,38 @@ CREATE INDEX IF NOT EXISTS alerts_workspace_time ON alerts(workspace_id, created
 CREATE TABLE IF NOT EXISTS documents (
     id INTEGER PRIMARY KEY, workspace_id INTEGER NOT NULL, title TEXT NOT NULL, source TEXT NOT NULL,
     body TEXT NOT NULL, sample INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS invites (
+    id INTEGER PRIMARY KEY, workspace_id INTEGER NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL,
+    token_hash TEXT UNIQUE NOT NULL, created_by INTEGER NOT NULL, created_at REAL NOT NULL, expires_at REAL NOT NULL,
+    accepted_at REAL, revoked INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS ssh_keys (
+    id INTEGER PRIMARY KEY, workspace_id INTEGER NOT NULL, name TEXT NOT NULL, public_key TEXT NOT NULL,
+    fingerprint TEXT NOT NULL, private_key_enc TEXT NOT NULL, created_by INTEGER NOT NULL, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS job_logs (
+    id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL, at REAL NOT NULL, server TEXT, stream TEXT NOT NULL, line TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS job_logs_job ON job_logs(job_id, id);
+CREATE TABLE IF NOT EXISTS channels (
+    id INTEGER PRIMARY KEY, workspace_id INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
+    target_enc TEXT NOT NULL, target_hint TEXT NOT NULL, min_severity TEXT NOT NULL DEFAULT 'warning',
+    enabled INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS deliveries (
+    id INTEGER PRIMARY KEY, channel_id INTEGER NOT NULL, alert_id INTEGER, at REAL NOT NULL,
+    status TEXT NOT NULL, detail TEXT);
+CREATE INDEX IF NOT EXISTS deliveries_channel ON deliveries(channel_id, id DESC);
+CREATE TABLE IF NOT EXISTS outbox (alert_id INTEGER PRIMARY KEY, queued_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS api_keys (
+    id INTEGER PRIMARY KEY, workspace_id INTEGER NOT NULL, cluster_id INTEGER NOT NULL, name TEXT NOT NULL,
+    prefix TEXT NOT NULL, key_hash TEXT UNIQUE NOT NULL, rpm_limit INTEGER NOT NULL, monthly_limit INTEGER NOT NULL,
+    created_by INTEGER NOT NULL, created_at REAL NOT NULL, last_used_at REAL, revoked_at REAL);
+CREATE TABLE IF NOT EXISTS api_usage (
+    key_id INTEGER NOT NULL, day TEXT NOT NULL, requests INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (key_id, day));
+CREATE TABLE IF NOT EXISTS signup_log (ip TEXT NOT NULL, at REAL NOT NULL);
 '''
+SERVER_COLUMNS = {'ssh_key_id': 'INTEGER', 'host_fingerprint': 'TEXT', 'gpu_util': 'REAL', 'gpu_mem_pct': 'REAL',
+                  'waiting': 'REAL', 'running': 'REAL', 'metrics_at': 'REAL'}
+ROLES = {'viewer': 0, 'operator': 1, 'admin': 2, 'owner': 3}
+ROLE_LABELS = {'owner': '소유자', 'admin': '관리자', 'operator': '운영자', 'viewer': '열람자'}
 
 DEFAULT_PROFILE = {
     'company_name': '', 'company_name_en': '', 'department': '', 'author_name': '', 'author_title': '',
@@ -96,6 +127,11 @@ def init(path=None):
     with connect(path) as db:
         db.execute('PRAGMA journal_mode=WAL')
         db.executescript(SCHEMA)
+        for table, columns in (('servers', SERVER_COLUMNS), ('clusters', {'gateway_token_enc': 'TEXT'})):
+            present = {r[1] for r in db.execute(f'PRAGMA table_info({table})')}
+            for column, kind in columns.items():
+                if column not in present:
+                    db.execute(f'ALTER TABLE {table} ADD COLUMN {column} {kind}')
 
 
 def row(value):
@@ -192,8 +228,25 @@ def server(db, workspace_id, server_id):
 
 
 def add_alert(db, workspace_id, kind, severity, title, message, cluster_id=None, server_id=None):
-    return db.execute('''INSERT INTO alerts (workspace_id,cluster_id,server_id,kind,severity,title,message,created_at)
+    alert_id = db.execute('''INSERT INTO alerts (workspace_id,cluster_id,server_id,kind,severity,title,message,created_at)
         VALUES (?,?,?,?,?,?,?,?)''', (workspace_id, cluster_id, server_id, kind, severity, title, message, now())).lastrowid
+    # External delivery happens outside this transaction (see console_notify.drain).
+    db.execute('INSERT OR IGNORE INTO outbox VALUES (?,?)', (alert_id, now()))
+    return alert_id
+
+
+def add_member(db, workspace_id, user_id, role, title=''):
+    db.execute('INSERT OR REPLACE INTO members (workspace_id,user_id,role,title) VALUES (?,?,?,?)',
+               (workspace_id, user_id, role, title))
+
+
+def create_user(db, email, name, password):
+    email = email.strip().lower()
+    if db.execute('SELECT 1 FROM users WHERE email=?', (email,)).fetchone():
+        raise ValueError('이미 가입된 이메일입니다.')
+    digest, salt = hash_password(password)
+    return db.execute('INSERT INTO users (email,name,password_hash,salt,created_at) VALUES (?,?,?,?,?)',
+                      (email, name.strip(), digest, salt, now())).lastrowid
 
 
 def job(db, workspace_id, job_id):

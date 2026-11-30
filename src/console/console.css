@@ -183,3 +183,35 @@
 @media (max-width:640px){.console-document{padding:16px}.console-doc-top{flex-direction:column}}
 .console-ops-pdf{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;border:1px solid var(--console-line);border-radius:12px;padding:12px 14px;margin:6px 0 12px}
 .console-ops-pdf>div:first-child{display:grid;gap:3px;max-width:560px;font-size:14px}
+/* 실시간 로그 */
+.console-terminal-wrap{margin:12px 0;display:grid;gap:8px}
+.console-terminal{background:#0f1720;color:#d7e1ec;border-radius:10px;padding:10px 12px;max-height:360px;overflow:auto;font:12.5px/1.6 'Space Mono',ui-monospace,Consolas,monospace}
+.console-terminal div{display:grid;grid-template-columns:auto auto 1fr;gap:10px;white-space:pre-wrap;overflow-wrap:anywhere}
+.console-terminal time{color:#6b7a8c}
+.console-terminal b{color:#7fb4ff;font-weight:600;white-space:nowrap}
+.console-terminal .stderr span{color:#ffb4a8}
+.console-terminal .info span{color:#9fe0b8}
+.console-terminal p{margin:0!important;color:#8fa0b3!important}
+/* 복사 상자 */
+.console-copy{display:grid;grid-template-columns:1fr auto;gap:6px 10px;align-items:center;background:var(--console-soft);border-radius:10px;padding:10px 12px;margin-top:10px}
+.console-copy span{grid-column:1/-1;font-size:13px;font-weight:700;color:var(--analysis-muted)}
+.console-copy code{font-size:12.5px;white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;border:1px solid var(--console-line);border-radius:6px;padding:8px}
+/* 권한 설명 */
+.console-roles{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin:6px 0 12px}
+.console-roles>div{background:var(--console-soft);border-radius:10px;padding:10px 12px}
+.console-roles dt{font-weight:750}
+.console-roles dd{margin:3px 0 0;font-size:13px;color:var(--analysis-muted)}
+/* 실시간 지표 */
+.console-metrics{display:grid;gap:1px;font-size:13px;white-space:nowrap}
+.console-metrics small{font-size:11px}
+.console-metrics.stale{opacity:.6}
+/* API 사용량 미니 차트 */
+.console-spark{display:inline-flex;align-items:flex-end;gap:2px;height:28px;min-width:60px}
+.console-spark i{display:block;width:5px;background:var(--analysis-blue);border-radius:2px 2px 0 0}
+.console-table tr.revoked{opacity:.55}
+.console-table td .analysis-track{display:block;margin-top:4px;max-width:160px}
+.console-deliveries{margin-top:10px;font-size:13px}
+.console-deliveries ul{margin:6px 0 0;padding-left:18px}
+.console-honeypot{position:absolute!important;left:-10000px!important;width:1px;height:1px;overflow:hidden}
+.console-fieldset small{font-weight:400;color:var(--analysis-muted)}
+.integrated-dashboard .simulation-app .console .console-table td.console-nowrap{white-space:nowrap;min-width:76px}

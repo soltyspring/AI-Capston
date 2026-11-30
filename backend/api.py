@@ -848,8 +848,9 @@ if os.environ.get('AICAP_LOCAL_MONITOR') == '1':
     app.include_router(ops_router_for(_monitor_source))
 
 if os.environ.get('AICAP_CONSOLE') == '1':
-    from backend.console_api import router as console_router
+    from backend.console_api import gateway_router, router as console_router
     app.include_router(console_router())
+    app.include_router(gateway_router())
 
 
 class Control(BaseModel):
