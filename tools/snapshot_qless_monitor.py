@@ -1,0 +1,101 @@
+"""Pull only operating telemetry over an existing SSH connection into a local SQLite snapshot."""
+import argparse
+import gzip
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+from tempfile import TemporaryDirectory
+
+TABLES = {
+    'real_requests': ('received_at REAL, server_id TEXT, status TEXT, failure_reason TEXT, '
+                      'queue_wait_seconds REAL, first_response_seconds REAL, completion_seconds REAL, http_status INTEGER'),
+    'resource_samples': 'sampled_at REAL, server_id TEXT, healthy INTEGER, waiting_requests REAL',
+    'resource_incidents': 'server_id TEXT, started_at REAL, ended_at REAL',
+}
+LIMITS = {'real_requests': 300_000, 'resource_samples': 5_500_000, 'resource_incidents': 100_000}
+
+REMOTE = '''
+import gzip,json,pathlib,sqlite3,sys,time
+from contextlib import closing
+path=pathlib.Path.home()/'.local/share/aicap/data/monitor.sqlite3'
+end=int(time.time())
+start=end-60*86400
+with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=4)) as db, gzip.GzipFile(fileobj=sys.stdout.buffer, mode='wb', compresslevel=3) as out:
+    db.execute('pragma query_only=on')
+    db.execute('begin')
+    out.write((json.dumps([end,start])+'\\n').encode())
+    for name,fields,condition,limit in __TABLES__:
+        cursor=db.execute(f'SELECT {fields} FROM {name} WHERE {condition} LIMIT ?', (start,end,limit+1))
+        out.write((json.dumps(name)+'\\n').encode())
+        for i,row in enumerate(cursor):
+            if i>=limit: raise SystemExit(f'{name} exceeded snapshot limit')
+            out.write((json.dumps(row,separators=(',',':'))+'\\n').encode())
+    out.write(b'null\\n')
+'''
+
+
+def sync(host, identity, destination):
+    clauses = {'real_requests': 'received_at>=? AND received_at<=?',
+               'resource_samples': 'sampled_at>=? AND sampled_at<=?',
+               'resource_incidents': '(ended_at IS NULL OR ended_at>?) AND started_at<=?'}
+    fields = [(table, ','.join(col.split()[0] for col in ddl.split(',')), clauses[table], LIMITS[table])
+              for table, ddl in TABLES.items()]
+    script = REMOTE.replace('__TABLES__', repr(fields))
+    path = destination.expanduser().resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as temp:
+        packet, partial = Path(temp)/'snapshot.jsonl.gz', Path(temp)/'snapshot.sqlite3'
+        with packet.open('wb') as out:
+            subprocess.run(['ssh', '-T', '-i', str(identity.expanduser()), '-o', 'BatchMode=yes',
+                            '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8', '--', host, 'python3', '-'],
+                           input=script.encode('ascii'), stdout=out, check=True, timeout=180)
+        totals = dict.fromkeys(TABLES, 0)
+        db = sqlite3.connect(partial)
+        try:
+            with gzip.open(packet, 'rt', encoding='utf-8') as records, db:
+                captured, since = json.loads(next(records))
+                for table, ddl in TABLES.items():
+                    db.execute(f'CREATE TABLE {table} ({ddl})')
+                db.execute('CREATE TABLE snapshot_meta (captured_at INTEGER, retained_since INTEGER)')
+                db.execute('INSERT INTO snapshot_meta VALUES (?,?)', (captured, since))
+                table = None
+                batch = []
+                def flush():
+                    if batch:
+                        marks = ','.join('?' for _ in batch[0])
+                        db.executemany(f'INSERT INTO {table} VALUES ({marks})', batch)
+                        totals[table] += len(batch)
+                        batch.clear()
+                for line in records:
+                    value = json.loads(line)
+                    if not isinstance(value, list):
+                        flush()
+                        if value is None:
+                            break
+                        if value not in TABLES:
+                            raise ValueError('Unexpected source table')
+                        table = value
+                    else:
+                        batch.append(value)
+                        if len(batch) >= 4096:
+                            flush()
+                else:
+                    raise ValueError('Incomplete snapshot')
+                db.execute('CREATE INDEX requests_time ON real_requests(received_at)')
+                db.execute('CREATE INDEX resources_time ON resource_samples(sampled_at)')
+        finally:
+            db.close()
+        os.replace(partial, path)
+    return totals
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--host', required=True)
+    parser.add_argument('--identity', type=Path, required=True)
+    parser.add_argument('--destination', type=Path,
+                        default=Path.home()/'.local/share/aicap/data/qless-ops-snapshot.sqlite3')
+    args = parser.parse_args()
+    print(json.dumps(sync(args.host, args.identity, args.destination)))
