@@ -568,9 +568,29 @@ function summarize(report) {
   return {servers, total, failed, incidents, lines}
 }
 
+async function downloadOpsPdf(profile, days, source) {
+  // The monitoring PDF (operating DB + server logs) takes its letterhead from the console profile.
+  const clip = (value, size) => (value || '').slice(0, size)
+  const response = await fetch(`${import.meta.env.BASE_URL}api/monitoring-local/report.pdf`, {
+    method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({source, period: {1: 'day', 7: 'week', 30: 'month'}[days], header: {
+      company: clip(profile.company_name, 60), department: clip(profile.department, 45), role: clip(profile.author_title, 40),
+      author: clip(profile.author_name, 35), recipient: clip(profile.report_recipient, 50)}}),
+  })
+  if (response.status === 404) throw new Error('운영 DB 보고서는 로컬 운영 모니터링(AICAP_LOCAL_MONITOR=1)이 켜진 백엔드에서만 만들 수 있습니다.')
+  if (!response.ok) {
+    let detail = null
+    try { detail = (await response.json()).detail } catch { /* non-JSON error */ }
+    throw new Error(typeof detail === 'string' ? detail : `PDF를 만들지 못했습니다 (${response.status})`)
+  }
+  const url = URL.createObjectURL(await response.blob())
+  const link = Object.assign(document.createElement('a'), {href: url, download: `qless-ops-${{1: 'day', 7: 'week', 30: 'month'}[days]}-${source}.pdf`})
+  document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
 export function ReportPage() {
   const action = useAction()
-  const [days, setDays] = useState(7), [report, setReport] = useState(null), [plan, setPlan] = useState('')
+  const [days, setDays] = useState(7), [report, setReport] = useState(null), [plan, setPlan] = useState(''), [opsSource, setOpsSource] = useState('local')
   useEffect(() => { action.run('load', () => call(`/report?days=${days}`)).then(r => r && setReport(r)) }, [days])
   const summary = useMemo(() => report && summarize(report), [report])
   if (!report) return <section className="routing-analysis-card"><Feedback action={action}/><p className="console-muted">보고서를 만드는 중입니다…</p></section>
@@ -584,6 +604,14 @@ export function ReportPage() {
           <button className="console-primary" onClick={() => window.print()}><Printer size={15}/>인쇄·PDF 저장</button>
         </div></div>
       {missing && <p className="console-error">회사명·작성자·직책이 비어 있습니다. <button type="button" className="console-link" onClick={() => go('settings')}>회사·보고서 정보 입력</button></p>}
+      <div className="console-ops-pdf">
+        <div><strong>운영 DB 상세 보고서 (PDF)</strong><small>QLess 운영 기록과 서버 로그로 만든 장애·성능 분석 보고서입니다. 머리글에는 위 회사·작성자 정보가 들어갑니다.</small></div>
+        <div className="console-actions">
+          <label>데이터<select value={opsSource} onChange={e => setOpsSource(e.target.value)}><option value="local">운영 기록</option><option value="example">예시 데이터</option></select></label>
+          <button type="button" className="console-secondary" disabled={Boolean(action.busy)} onClick={() => action.run('pdf', () => downloadOpsPdf(p, days, opsSource), 'PDF를 내려받았습니다.')}>{action.busy === 'pdf' ? 'PDF 만드는 중…' : 'PDF 내려받기'}</button>
+        </div>
+      </div>
+      <Feedback action={action}/>
       <label>조치 및 향후 계획 (보고서 5항에 들어갑니다)<textarea rows="3" value={plan} onChange={e => setPlan(e.target.value)} placeholder="예: ai1 메모리 설정 조정, 다음 주 GPU 서버 1대 증설 검토"/></label>
     </section>
     <article className="console-document" aria-label="운영 보고서 미리보기">

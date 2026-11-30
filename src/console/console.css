@@ -181,3 +181,5 @@
 @media (max-width:640px){.console-bell-menu{position:fixed;left:16px;right:16px;top:72px;width:auto;max-height:calc(100vh - 96px);overflow:auto}}
 .console-document{overflow-x:auto}
 @media (max-width:640px){.console-document{padding:16px}.console-doc-top{flex-direction:column}}
+.console-ops-pdf{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;border:1px solid var(--console-line);border-radius:12px;padding:12px 14px;margin:6px 0 12px}
+.console-ops-pdf>div:first-child{display:grid;gap:3px;max-width:560px;font-size:14px}
