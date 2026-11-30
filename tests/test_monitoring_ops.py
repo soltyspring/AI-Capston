@@ -45,12 +45,29 @@ class OpsAlertTests(TestCase):
         alerts = ops.state_alerts(self.by(blip + outage), END, self.rules)
         self.assertEqual([(a['rule'], a['servers'], a['severity']) for a in alerts], [('unreachable', ['ai1'], 'critical')])
 
-    def test_simultaneous_outage_becomes_single_all_unreachable(self):
+    def test_simultaneous_outage_is_reported_once_as_all_unreachable(self):
         start = END - 3600
         rows = [r for name in ('ai', 'ai1', 'ai2') for r in series(name, start, END, healthy=lambda t: 0 if END-900 <= t < END-600 else 1)]
         alerts = ops.state_alerts(self.by(rows), END, self.rules)
-        self.assertEqual([a['rule'] for a in alerts], ['all_unreachable'])
-        self.assertEqual(alerts[0]['severity'], 'critical')
+        every = [a for a in alerts if a['rule'] == 'all_unreachable']
+        self.assertEqual(len(every), 1)
+        self.assertEqual((every[0]['severity'], every[0]['ongoing']), ('critical', False))
+        self.assertEqual(sorted(a['servers'][0] for a in alerts if a['rule'] == 'unreachable'), ['ai', 'ai1', 'ai2'])
+
+    def test_one_long_outage_does_not_make_others_look_down_now(self):
+        # ai1 down for the whole window, ai/ai2 down only early: only the shared early part is "all down",
+        # and only ai1 is still ongoing.
+        start = END - 7200
+        rows = series('ai1', start, END, healthy=0)
+        for name in ('ai', 'ai2'):
+            rows += series(name, start, END, healthy=lambda t: 0 if t < start + 1800 else 1)
+        alerts = ops.state_alerts(self.by(rows), END, self.rules)
+        every = [a for a in alerts if a['rule'] == 'all_unreachable']
+        self.assertEqual(len(every), 1)
+        self.assertFalse(every[0]['ongoing'])
+        self.assertLessEqual(every[0]['end'], start + 1800)
+        ongoing = sorted(a['servers'][0] for a in alerts if a['ongoing'])
+        self.assertEqual(ongoing, ['ai1'])
 
     def test_ongoing_outage_flagged(self):
         rows = series('ai', END - 600, END, healthy=lambda t: 0 if t >= END - 120 else 1)
