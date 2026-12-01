@@ -25,7 +25,7 @@ function AuthScreen({onDone}) {
   const [error, setError] = useState(''), [busy, setBusy] = useState(false), [config, setConfig] = useState({signup: 'open'})
   const captcha = useRef(null), widget = useRef(null)
   const set = key => event => setForm(previous => ({...previous, [key]: event.target.value}))
-  useEffect(() => { call('/auth/config').then(value => { setConfig(value); if (value.signup !== 'open') setMode('login') }).catch(() => {}) }, [])
+  useEffect(() => { call('/auth/config').then(value => { setConfig(value); if (value.signup !== 'open' && !value.owner_setup) setMode('login') }).catch(() => {}) }, [])
   useEffect(() => {
     if (!config.turnstile_site_key || mode !== 'signup') return
     const render = () => { if (window.turnstile && captcha.current && !widget.current) widget.current = window.turnstile.render(captcha.current, {sitekey: config.turnstile_site_key}) }
@@ -59,7 +59,7 @@ function AuthScreen({onDone}) {
     </div>
     <form className="console-form console-auth-form" onSubmit={submit}>
       <div className="console-segment" role="tablist" aria-label="로그인 또는 가입">
-        {[['signup', '무료로 시작하기'], ['login', '로그인']].filter(([key]) => key === 'login' || config.signup === 'open').map(([key, label]) =>
+        {[['signup', config.owner_setup ? '관리자 계정 만들기' : '무료로 시작하기'], ['login', '로그인']].filter(([key]) => key === 'login' || config.signup === 'open' || config.owner_setup).map(([key, label]) =>
           <button key={key} type="button" role="tab" aria-selected={mode === key} onClick={() => {setMode(key); setError('')}}>{label}</button>)}
       </div>
       {mode === 'signup' && <>
@@ -70,7 +70,8 @@ function AuthScreen({onDone}) {
       {field('password', '비밀번호', {type: 'password', minLength: 8, maxLength: 128, autoComplete: mode === 'signup' ? 'new-password' : 'current-password', placeholder: mode === 'signup' ? '8자 이상' : undefined})}
       {mode === 'signup' && <label className="console-honeypot" aria-hidden="true">웹사이트<input tabIndex={-1} autoComplete="off" value={form.website || ''} onChange={set('website')}/></label>}
       {mode === 'signup' && config.turnstile_site_key && <div ref={captcha}/>}
-      {config.signup !== 'open' && <p className="console-muted">{config.signup === 'invite' ? '새 가입은 초대 링크로만 받습니다.' : '지금은 새 가입을 받지 않습니다.'}</p>}
+      {config.owner_setup && mode === 'signup' && <p className="console-muted">첫 관리자 계정을 만듭니다. 서버에 지정된 이메일로만 가입할 수 있습니다.</p>}
+      {config.signup !== 'open' && !(config.owner_setup && mode === 'signup') && <p className="console-muted">{config.signup === 'invite' ? '새 가입은 초대 링크로만 받습니다.' : '지금은 새 가입을 받지 않습니다.'}</p>}
       {error && <p className="console-error" role="alert">{error}</p>}
       <button className="console-primary" disabled={busy}>{busy ? '처리 중…' : mode === 'signup' ? '가입하고 콘솔 열기' : '로그인'}</button>
     </form>

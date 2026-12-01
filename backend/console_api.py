@@ -437,7 +437,12 @@ def router():
 
     @api.get('/auth/config')
     def auth_config():
-        return {'signup': SIGNUP_POLICY, 'turnstile_site_key': TURNSTILE_SITE_KEY}
+        # On a fresh invite-only server, show the sign-up form so an allow-listed owner can create the first account.
+        owner_setup = False
+        if SIGNUP_POLICY != 'open' and os.environ.get('AICAP_CONSOLE_SIGNUP_ALLOW', '').strip():
+            with store.connect() as db:
+                owner_setup = db.execute('SELECT COUNT(*) FROM users').fetchone()[0] == 0
+        return {'signup': SIGNUP_POLICY, 'turnstile_site_key': TURNSTILE_SITE_KEY, 'owner_setup': owner_setup}
 
     @api.get('/me')
     def me(session=Depends(current)):
