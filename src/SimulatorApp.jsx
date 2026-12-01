@@ -42,7 +42,7 @@ function VirtualStatusTable() {
 }
 
 export default function SimulatorApp() {
-  const [page,setPage]=useState(() => window.location.hash === '#analysis' ? 3 : window.location.hash.startsWith('#console') ? 4 : 1)
+  const [page,setPage]=useState(() => window.location.hash === '#analysis' ? 3 : window.location.hash.startsWith('#console') ? 4 : 2)
   const pageRef=useRef(page)
   pageRef.current=page
   const [state, setState] = useState(null)
