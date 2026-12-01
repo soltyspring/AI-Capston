@@ -1,6 +1,6 @@
 import React from 'react'
 import { createRoot } from 'react-dom/client'
-import SimulatorApp from './SimulatorApp.jsx'
+import App from './App.jsx'
 import './styles.css'
 import './readability.css'
 import './narration.css'
@@ -13,5 +13,5 @@ if (window.location.hostname === 'bluecl.cloud' &&
   destination.hash = window.location.hash
   window.location.replace(destination.href)
 } else {
-  createRoot(document.getElementById('root')).render(<SimulatorApp/>)
+  createRoot(document.getElementById('root')).render(<App/>)
 }
