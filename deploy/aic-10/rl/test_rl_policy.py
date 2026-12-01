@@ -11,7 +11,10 @@ import types
 import unittest
 from pathlib import Path
 
-HERE = Path(os.environ.get("RL_ROUTER_DIR", Path(__file__).parent))
+if not os.environ.get("RL_ROUTER_DIR"):
+    # Needs the live router files (~/round); install-rl-policy.sh runs it on aic-10.
+    raise unittest.SkipTest("RL_ROUTER_DIR is not set")
+HERE = Path(os.environ["RL_ROUTER_DIR"])
 sys.path.insert(0, str(HERE))
 sys.modules.setdefault('bandit', types.SimpleNamespace(features=lambda *a, **k: [0.0]))
 sys.modules.setdefault('vllm_bandit', types.SimpleNamespace(features=lambda *a, **k: [1.0]))
