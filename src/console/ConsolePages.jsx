@@ -679,13 +679,12 @@ function summarize(report) {
 async function downloadOpsPdf(profile, days, source) {
   // The monitoring PDF (operating DB + server logs) takes its letterhead from the console profile.
   const clip = (value, size) => (value || '').slice(0, size)
-  const response = await fetch(`${API_ROOT}/monitoring-local/report.pdf`, {
-    method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: {'Content-Type': 'application/json'},
+  const response = await fetch(`${API_ROOT}/console/ops-report.pdf`, {
+    method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: {'Content-Type': 'application/json', 'X-QLess-Console': '1'},
     body: JSON.stringify({source, period: {1: 'day', 7: 'week', 30: 'month'}[days], header: {
       company: clip(profile.company_name, 60), department: clip(profile.department, 45), role: clip(profile.author_title, 40),
       author: clip(profile.author_name, 35), recipient: clip(profile.report_recipient, 50)}}),
   })
-  // 404: backend without the monitoring routes; 405: the public proxy does not expose them (they have no login check).
   if (response.status === 404 || response.status === 405) throw new Error('운영 DB 상세 보고서는 아직 이 서버에서 켜져 있지 않습니다. 위의 기간별 운영 보고서(인쇄·PDF 저장)를 이용해 주세요.')
   if (!response.ok) {
     let detail = null
@@ -697,9 +696,9 @@ async function downloadOpsPdf(profile, days, source) {
   document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-export function ReportPage() {
+export function ReportPage({me}) {
   const action = useAction()
-  const [days, setDays] = useState(7), [report, setReport] = useState(null), [plan, setPlan] = useState(''), [opsSource, setOpsSource] = useState('local')
+  const [days, setDays] = useState(7), [report, setReport] = useState(null), [plan, setPlan] = useState(''), [opsSource, setOpsSource] = useState(me?.qless_preset ? 'local' : 'example')
   useEffect(() => { action.run('load', () => call(`/report?days=${days}`)).then(r => r && setReport(r)) }, [days])
   const summary = useMemo(() => report && summarize(report), [report])
   if (!report) return <section className="routing-analysis-card"><Feedback action={action}/><p className="console-muted">보고서를 만드는 중입니다…</p></section>
@@ -716,7 +715,7 @@ export function ReportPage() {
       <div className="console-ops-pdf">
         <div><strong>운영 DB 상세 보고서 (PDF)</strong><small>QLess 운영 기록과 서버 로그로 만든 장애·성능 분석 보고서입니다. 머리글에는 위 회사·작성자 정보가 들어갑니다.</small></div>
         <div className="console-actions">
-          <label>데이터<select value={opsSource} onChange={e => setOpsSource(e.target.value)}><option value="local">운영 기록</option><option value="example">예시 데이터</option></select></label>
+          <label>데이터<select value={opsSource} onChange={e => setOpsSource(e.target.value)}>{me?.qless_preset && <option value="local">운영 기록</option>}<option value="example">예시 데이터</option></select></label>
           <button type="button" className="console-secondary" disabled={Boolean(action.busy)} onClick={() => action.run('pdf', () => downloadOpsPdf(p, days, opsSource), 'PDF를 내려받았습니다.')}>{action.busy === 'pdf' ? 'PDF 만드는 중…' : 'PDF 내려받기'}</button>
         </div>
       </div>

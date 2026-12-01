@@ -591,6 +591,41 @@ def report_findings(data):
     return {'summary': summary, 'incidents': incident, 'trend': trend}
 
 
+def build_report(path, log_path, body):
+    """Report data for one ReportRequest (used by the local router and the signed-in console)."""
+    try:
+        data = report(path, body.source, body.period, body.as_of, dates=body.dates, log_path=log_path)
+    except sqlite3.Error:
+        raise HTTPException(503, '로컬 운영 기록을 읽지 못했습니다. DB 상태를 확인해 주세요.') from None
+    data['evidence'] = monitoring_evidence(data)
+    findings = report_findings(data)
+    data['generation'], generated = generate(
+        '지정 기간의 운영 현황과 주요 장애 징후, 직전 대비 성능 추이를 보고하세요.',
+        REPORT_SECTIONS, data['evidence'], {**model_context(data), 'section_findings': findings,
+                                            'queue_change': data['performance'][0]['delta_ms']})
+    model_notes = {item['key']: {**item, 'origin': 'model'} for item in generated}
+    data['narrative'] = []
+    if data['evidence']:
+        for key, label in REPORT_SECTIONS.items():
+            refs = [item['id'] for item in evidence_for(key, data['evidence'])[:1]]
+            data['narrative'].append(model_notes.get(key, {'key': key, 'label': label, 'text': findings[key],
+                                                           'refs': refs, 'origin': 'metrics'}))
+    header = {key: ' '.join(value.split()) for key, value in body.header.model_dump().items()}
+    generated_at = int(time.time())
+    document_date = datetime.fromtimestamp(generated_at, KST).strftime('%Y%m%d')
+    data['document'] = {**header, 'service': header['service'] or 'QLess AI 추론 서비스',
+                        'generated_at': generated_at, 'number': f'OPS-{document_date}-{uuid4().hex[:6].upper()}'}
+    data['actions'] = report_actions(data)
+    return data
+
+
+def default_paths():
+    """Operating DB (snapshot first) and log index, the same defaults backend.api uses."""
+    path = Path(os.environ.get('AICAP_MONITOR_SNAPSHOT') or os.environ.get('AICAP_MONITOR_DB') or
+                str(Path.home()/'.local/share/aicap/data/monitor.sqlite3')).expanduser()
+    return path, Path(os.environ.get('AICAP_LOG_INDEX', str(path.parent/'server-logs.sqlite3'))).expanduser()
+
+
 def router_for(path: Path):
     router = APIRouter(prefix='/api/monitoring-local', dependencies=[Depends(local_request)], include_in_schema=False)
     no_cache = {'Cache-Control': 'no-store'}
@@ -607,30 +642,7 @@ def router_for(path: Path):
             raise HTTPException(503, '로컬 운영 기록을 읽지 못했습니다. DB 상태를 확인해 주세요.') from None
 
     def get_report(body):
-        try:
-            data = report(path, body.source, body.period, body.as_of, dates=body.dates, log_path=log_path)
-        except sqlite3.Error:
-            raise HTTPException(503, '로컬 운영 기록을 읽지 못했습니다. DB 상태를 확인해 주세요.') from None
-        data['evidence'] = monitoring_evidence(data)
-        findings = report_findings(data)
-        data['generation'], generated = generate(
-            '지정 기간의 운영 현황과 주요 장애 징후, 직전 대비 성능 추이를 보고하세요.',
-            REPORT_SECTIONS, data['evidence'], {**model_context(data), 'section_findings': findings,
-                                                'queue_change': data['performance'][0]['delta_ms']})
-        model_notes = {item['key']: {**item, 'origin': 'model'} for item in generated}
-        data['narrative'] = []
-        if data['evidence']:
-            for key, label in REPORT_SECTIONS.items():
-                refs = [item['id'] for item in evidence_for(key, data['evidence'])[:1]]
-                data['narrative'].append(model_notes.get(key, {'key': key, 'label': label, 'text': findings[key],
-                                                               'refs': refs, 'origin': 'metrics'}))
-        header = {key: ' '.join(value.split()) for key, value in body.header.model_dump().items()}
-        generated_at = int(time.time())
-        document_date = datetime.fromtimestamp(generated_at, KST).strftime('%Y%m%d')
-        data['document'] = {**header, 'service': header['service'] or 'QLess AI 추론 서비스',
-                            'generated_at': generated_at, 'number': f'OPS-{document_date}-{uuid4().hex[:6].upper()}'}
-        data['actions'] = report_actions(data)
-        return data
+        return build_report(path, log_path, body)
 
     @router.post('/report')
     def preview(body: ReportRequest, response: Response):

@@ -45,3 +45,23 @@ class ClusterApiTests(Base):
         back = self.client.patch(f"/api/console/clusters/{cluster['id']}", headers=H, json={'max_auto': True}).json()
         self.assertEqual([s['limit'] for s in back['servers'] if s['role'] == 'worker'],
                          [engine.recommended_limit(s) for s in back['servers'] if s['role'] == 'worker'])
+
+
+class OpsReportTests(Base):
+    def test_ops_pdf_requires_login_and_preset_for_real_records(self):
+        import os
+        from unittest.mock import patch
+        self.assertEqual(self.client.post('/api/console/ops-report.pdf', headers=H, json={}).status_code, 401)
+        self.signup()
+        with patch.dict(os.environ, {'AICAP_CONSOLE_QLESS_PRESET': 'someone-else@example.com'}):
+            denied = self.client.post('/api/console/ops-report.pdf', headers=H, json={'source': 'local'})
+            self.assertEqual(denied.status_code, 403)
+            try:
+                import reportlab  # noqa: F401
+            except ImportError:
+                self.skipTest('reportlab not installed')
+            r = self.client.post('/api/console/ops-report.pdf', headers=H,
+                                 json={'source': 'example', 'period': 'week', 'header': {'company': '테스트사'}})
+        self.assertEqual(r.status_code, 200, r.text[:300])
+        self.assertTrue(r.content.startswith(b'%PDF'))
+        self.assertIn('attachment', r.headers['content-disposition'])

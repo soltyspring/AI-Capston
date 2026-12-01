@@ -51,6 +51,12 @@ class AcceptIn(BaseModel):
     title: str = Field(default='', max_length=40)
 
 
+class OpsReportIn(BaseModel):
+    source: Literal['local', 'example'] = 'example'
+    period: Literal['day', 'week', 'month'] = 'week'
+    header: dict = Field(default_factory=dict)
+
+
 class MailTestIn(BaseModel):
     to: str | None = Field(default=None, max_length=120)
 
@@ -298,6 +304,31 @@ def router(set_cookie, csrf):
         return {'ok': True}
 
     # ---------- notification channels ----------
+    @api.post('/ops-report.pdf')
+    def ops_report_pdf(body: OpsReportIn, session=Depends(VIEW)):
+        """Operating-DB PDF for signed-in users. Real QLess records only for accounts allowed to load that cluster."""
+        from backend.console_api import qless_preset_allowed
+        if body.source == 'local' and not qless_preset_allowed(session['email']):
+            raise HTTPException(403, '실제 운영 기록 보고서는 QLess 운영 클러스터 권한이 있는 계정만 만들 수 있습니다. 예시 데이터로 만들어 보세요.')
+        window = rate_windows[('ops-pdf', session['workspace_id'])]
+        while window and window[0] < time.time() - 600:
+            window.popleft()
+        if len(window) >= 10:
+            raise HTTPException(429, '보고서는 10분에 10번까지 만들 수 있습니다. 잠시 후 다시 시도해 주세요.')
+        try:
+            from backend import monitoring_local
+            from backend.monitoring_pdf import render_pdf
+        except ImportError:
+            raise HTTPException(503, 'PDF 구성 요소(reportlab)가 서버에 설치되지 않았습니다.') from None
+        try:
+            request = monitoring_local.ReportRequest(source=body.source, period=body.period, header=body.header)
+        except ValueError:
+            raise HTTPException(422, '보고서 머리글 값이 너무 깁니다.') from None
+        window.append(time.time())
+        data = monitoring_local.build_report(*monitoring_local.default_paths(), request)
+        return Response(render_pdf(data), media_type='application/pdf', headers={
+            'Cache-Control': 'no-store', 'Content-Disposition': f'attachment; filename="qless-ops-{body.period}-{body.source}.pdf"'})
+
     @api.get('/mail')
     def mail_status(session=Depends(OWNER)):
         return mail.status()
