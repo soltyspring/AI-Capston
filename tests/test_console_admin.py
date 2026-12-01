@@ -123,6 +123,14 @@ class SignupHardeningTests(Base):
             self.assertEqual(r.status_code, 403)
             self.assertEqual(self.client.get('/api/console/auth/config').json()['signup'], 'invite')
 
+    def test_allowlisted_email_can_sign_up_while_invite_only(self):
+        body = {'password': 'password-1', 'name': 'o', 'company': 'c'}
+        with patch.object(console_api, 'SIGNUP_POLICY', 'invite'),                 patch.dict(os.environ, {'AICAP_CONSOLE_SIGNUP_ALLOW': 'Owner@Example.com, second@example.com'}):
+            self.assertTrue(self.client.get('/api/console/auth/config').json()['owner_setup'])
+            self.assertEqual(self.client.post('/api/console/auth/signup', headers=H, json={**body, 'email': 'other@example.com'}).status_code, 403)
+            self.assertEqual(self.client.post('/api/console/auth/signup', headers=H, json={**body, 'email': 'owner@example.com'}).status_code, 200)
+            self.assertFalse(self.client.get('/api/console/auth/config').json()['owner_setup'])
+
     def test_secure_cookie_behind_trusted_proxy(self):
         # The TestClient peer is not a trusted proxy, so a forged X-Forwarded-Proto must not change anything…
         r = self.client.post('/api/console/auth/signup', headers={**H, 'X-Forwarded-Proto': 'https'},
