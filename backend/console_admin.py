@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import secrets
+import threading
 import time
 from collections import defaultdict, deque
 from typing import Literal
@@ -20,6 +21,29 @@ from backend import console_store as store
 
 INVITE_DAYS = 7
 rate_windows = defaultdict(deque)
+OPS_REPORT_PARALLEL = 2        # the report scans the operating DB; keep the web host responsive
+OPS_REPORT_KEEP = 1800         # finished PDFs are kept for 30 minutes
+ops_reports = {}
+ops_lock = threading.Lock()
+
+
+def expire_ops_reports():
+    now = time.time()
+    for key in [k for k, j in ops_reports.items() if j['status'] != 'running' and now - j['started'] > OPS_REPORT_KEEP]:
+        del ops_reports[key]
+
+
+def run_ops_report(report_id, request):
+    from backend import monitoring_local
+    from backend.monitoring_pdf import render_pdf
+    try:
+        pdf = render_pdf(monitoring_local.build_report(*monitoring_local.default_paths(), request))
+        update = {'status': 'done', 'pdf': pdf}
+    except Exception as error:  # report the failure to the waiting page instead of losing it in the thread
+        update = {'status': 'failed', 'error': f'보고서를 만들지 못했습니다: {type(error).__name__}'}
+    with ops_lock:
+        if report_id in ops_reports:
+            ops_reports[report_id].update(update)
 
 
 def need(level):
@@ -304,30 +328,61 @@ def router(set_cookie, csrf):
         return {'ok': True}
 
     # ---------- notification channels ----------
-    @api.post('/ops-report.pdf')
-    def ops_report_pdf(body: OpsReportIn, session=Depends(VIEW)):
-        """Operating-DB PDF for signed-in users. Real QLess records only for accounts allowed to load that cluster."""
+    @api.post('/ops-reports')
+    def start_ops_report(body: OpsReportIn, session=Depends(VIEW)):
+        """Starts an operating-DB PDF in the background (it can take minutes on a busy server); poll, then download.
+        Real QLess records only for accounts allowed to load that cluster."""
         from backend.console_api import qless_preset_allowed
         if body.source == 'local' and not qless_preset_allowed(session['email']):
             raise HTTPException(403, '실제 운영 기록 보고서는 QLess 운영 클러스터 권한이 있는 계정만 만들 수 있습니다. 예시 데이터로 만들어 보세요.')
-        window = rate_windows[('ops-pdf', session['workspace_id'])]
-        while window and window[0] < time.time() - 600:
-            window.popleft()
-        if len(window) >= 10:
-            raise HTTPException(429, '보고서는 10분에 10번까지 만들 수 있습니다. 잠시 후 다시 시도해 주세요.')
         try:
             from backend import monitoring_local
-            from backend.monitoring_pdf import render_pdf
+            import backend.monitoring_pdf  # noqa: F401  (fail early when reportlab is missing)
         except ImportError:
             raise HTTPException(503, 'PDF 구성 요소(reportlab)가 서버에 설치되지 않았습니다.') from None
         try:
             request = monitoring_local.ReportRequest(source=body.source, period=body.period, header=body.header)
         except ValueError:
             raise HTTPException(422, '보고서 머리글 값이 너무 깁니다.') from None
-        window.append(time.time())
-        data = monitoring_local.build_report(*monitoring_local.default_paths(), request)
-        return Response(render_pdf(data), media_type='application/pdf', headers={
-            'Cache-Control': 'no-store', 'Content-Disposition': f'attachment; filename="qless-ops-{body.period}-{body.source}.pdf"'})
+        with ops_lock:
+            expire_ops_reports()
+            if any(j['workspace_id'] == session['workspace_id'] and j['status'] == 'running' for j in ops_reports.values()):
+                raise HTTPException(429, '이미 만들고 있는 보고서가 있습니다. 끝난 뒤 다시 시도해 주세요.')
+            if sum(j['status'] == 'running' for j in ops_reports.values()) >= OPS_REPORT_PARALLEL:
+                raise HTTPException(429, '다른 보고서를 만드는 중입니다. 잠시 후 다시 시도해 주세요.')
+            window = rate_windows[('ops-pdf', session['workspace_id'])]
+            while window and window[0] < time.time() - 600:
+                window.popleft()
+            if len(window) >= 10:
+                raise HTTPException(429, '보고서는 10분에 10번까지 만들 수 있습니다. 잠시 후 다시 시도해 주세요.')
+            window.append(time.time())
+            report_id = secrets.token_urlsafe(16)
+            ops_reports[report_id] = {'workspace_id': session['workspace_id'], 'status': 'running', 'started': time.time(),
+                                      'source': body.source, 'period': body.period, 'pdf': None, 'error': None}
+        threading.Thread(target=run_ops_report, args=(report_id, request), daemon=True).start()
+        return {'id': report_id, 'status': 'running'}
+
+    def own_report(report_id, session):
+        with ops_lock:
+            expire_ops_reports()
+            job = ops_reports.get(report_id)
+        if not job or job['workspace_id'] != session['workspace_id']:
+            raise HTTPException(404, '보고서를 찾을 수 없습니다. 다시 만들어 주세요.')
+        return job
+
+    @api.get('/ops-reports/{report_id}')
+    def ops_report_status(report_id: str, session=Depends(VIEW)):
+        job = own_report(report_id, session)
+        return {'id': report_id, 'status': job['status'], 'error': job['error'], 'elapsed': round(time.time() - job['started'])}
+
+    @api.get('/ops-reports/{report_id}/pdf')
+    def ops_report_pdf(report_id: str, session=Depends(VIEW)):
+        job = own_report(report_id, session)
+        if job['status'] != 'done':
+            raise HTTPException(409, '보고서가 아직 준비되지 않았습니다.')
+        name = f"qless-ops-{job['period']}-{job['source']}.pdf"
+        return Response(job['pdf'], media_type='application/pdf', headers={
+            'Cache-Control': 'no-store', 'Content-Disposition': f'attachment; filename="{name}"'})
 
     @api.get('/mail')
     def mail_status(session=Depends(OWNER)):

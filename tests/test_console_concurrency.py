@@ -48,20 +48,31 @@ class ClusterApiTests(Base):
 
 
 class OpsReportTests(Base):
-    def test_ops_pdf_requires_login_and_preset_for_real_records(self):
+    def test_ops_pdf_job_requires_login_and_preset_for_real_records(self):
         import os
+        import time as clock
         from unittest.mock import patch
-        self.assertEqual(self.client.post('/api/console/ops-report.pdf', headers=H, json={}).status_code, 401)
+        self.assertEqual(self.client.post('/api/console/ops-reports', headers=H, json={}).status_code, 401)
         self.signup()
         with patch.dict(os.environ, {'AICAP_CONSOLE_QLESS_PRESET': 'someone-else@example.com'}):
-            denied = self.client.post('/api/console/ops-report.pdf', headers=H, json={'source': 'local'})
+            denied = self.client.post('/api/console/ops-reports', headers=H, json={'source': 'local'})
             self.assertEqual(denied.status_code, 403)
             try:
                 import reportlab  # noqa: F401
             except ImportError:
                 self.skipTest('reportlab not installed')
-            r = self.client.post('/api/console/ops-report.pdf', headers=H,
-                                 json={'source': 'example', 'period': 'week', 'header': {'company': '테스트사'}})
-        self.assertEqual(r.status_code, 200, r.text[:300])
+            job = self.client.post('/api/console/ops-reports', headers=H,
+                                   json={'source': 'example', 'period': 'week', 'header': {'company': '테스트사'}}).json()
+        self.assertEqual(self.client.post('/api/console/ops-reports', headers=H, json={'source': 'example'}).status_code, 429)
+        self.assertEqual(self.client.get(f"/api/console/ops-reports/{job['id']}/pdf").status_code, 409)
+        for _ in range(600):
+            status = self.client.get(f"/api/console/ops-reports/{job['id']}").json()
+            if status['status'] != 'running':
+                break
+            clock.sleep(.1)
+        self.assertEqual(status['status'], 'done', status)
+        r = self.client.get(f"/api/console/ops-reports/{job['id']}/pdf")
+        self.assertEqual(r.status_code, 200)
         self.assertTrue(r.content.startswith(b'%PDF'))
         self.assertIn('attachment', r.headers['content-disposition'])
+        self.assertEqual(self.client.get('/api/console/ops-reports/unknown').status_code, 404)

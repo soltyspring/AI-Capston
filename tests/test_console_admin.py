@@ -30,6 +30,7 @@ class Base(TestCase):
         engine.monitor_task = engine.notify_task = None
         console_api.failures.clear()
         console_admin.rate_windows.clear()
+        console_admin.ops_reports.clear()
         self.app = FastAPI()
         self.app.include_router(console_api.router())
         self.app.include_router(console_api.gateway_router())

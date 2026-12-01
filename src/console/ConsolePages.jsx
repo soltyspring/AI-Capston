@@ -676,29 +676,32 @@ function summarize(report) {
   return {servers, total, failed, incidents, lines}
 }
 
-async function downloadOpsPdf(profile, days, source) {
+async function downloadOpsPdf(profile, days, source, onProgress) {
   // The monitoring PDF (operating DB + server logs) takes its letterhead from the console profile.
+  // The server builds it in the background (minutes on a busy host): start it, poll, then download.
   const clip = (value, size) => (value || '').slice(0, size)
-  const response = await fetch(`${API_ROOT}/console/ops-report.pdf`, {
-    method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: {'Content-Type': 'application/json', 'X-QLess-Console': '1'},
-    body: JSON.stringify({source, period: {1: 'day', 7: 'week', 30: 'month'}[days], header: {
-      company: clip(profile.company_name, 60), department: clip(profile.department, 45), role: clip(profile.author_title, 40),
-      author: clip(profile.author_name, 35), recipient: clip(profile.report_recipient, 50)}}),
-  })
-  if (response.status === 404 || response.status === 405) throw new Error('운영 DB 상세 보고서는 아직 이 서버에서 켜져 있지 않습니다. 위의 기간별 운영 보고서(인쇄·PDF 저장)를 이용해 주세요.')
-  if (!response.ok) {
-    let detail = null
-    try { detail = (await response.json()).detail } catch { /* non-JSON error */ }
-    throw new Error(typeof detail === 'string' ? detail : `PDF를 만들지 못했습니다 (${response.status})`)
+  const period = {1: 'day', 7: 'week', 30: 'month'}[days]
+  const started = await call('/ops-reports', {body: {source, period, header: {
+    company: clip(profile.company_name, 60), department: clip(profile.department, 45), role: clip(profile.author_title, 40),
+    author: clip(profile.author_name, 35), recipient: clip(profile.report_recipient, 50)}}})
+  for (let i = 0; ; i++) {
+    if (i >= 300) throw new Error('보고서가 15분 안에 끝나지 않았습니다. 잠시 후 다시 시도해 주세요.')
+    await new Promise(resolve => setTimeout(resolve, 3000))
+    const job = await call(`/ops-reports/${started.id}`)
+    if (job.status === 'failed') throw new Error(job.error || 'PDF를 만들지 못했습니다.')
+    if (job.status === 'done') break
+    onProgress?.(job.elapsed)
   }
+  const response = await fetch(`${API_ROOT}/console/ops-reports/${started.id}/pdf`, {credentials: 'same-origin', cache: 'no-store'})
+  if (!response.ok) throw new Error(`PDF를 내려받지 못했습니다 (${response.status})`)
   const url = URL.createObjectURL(await response.blob())
-  const link = Object.assign(document.createElement('a'), {href: url, download: `qless-ops-${{1: 'day', 7: 'week', 30: 'month'}[days]}-${source}.pdf`})
+  const link = Object.assign(document.createElement('a'), {href: url, download: `qless-ops-${period}-${source}.pdf`})
   document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 export function ReportPage({me}) {
   const action = useAction()
-  const [days, setDays] = useState(7), [report, setReport] = useState(null), [plan, setPlan] = useState(''), [opsSource, setOpsSource] = useState(me?.qless_preset ? 'local' : 'example')
+  const [days, setDays] = useState(7), [report, setReport] = useState(null), [plan, setPlan] = useState(''), [opsSource, setOpsSource] = useState(me?.qless_preset ? 'local' : 'example'), [pdfWait, setPdfWait] = useState(0)
   useEffect(() => { action.run('load', () => call(`/report?days=${days}`)).then(r => r && setReport(r)) }, [days])
   const summary = useMemo(() => report && summarize(report), [report])
   if (!report) return <section className="routing-analysis-card"><Feedback action={action}/><p className="console-muted">보고서를 만드는 중입니다…</p></section>
@@ -716,7 +719,8 @@ export function ReportPage({me}) {
         <div><strong>운영 DB 상세 보고서 (PDF)</strong><small>QLess 운영 기록과 서버 로그로 만든 장애·성능 분석 보고서입니다. 머리글에는 위 회사·작성자 정보가 들어갑니다.</small></div>
         <div className="console-actions">
           <label>데이터<select value={opsSource} onChange={e => setOpsSource(e.target.value)}>{me?.qless_preset && <option value="local">운영 기록</option>}<option value="example">예시 데이터</option></select></label>
-          <button type="button" className="console-secondary" disabled={Boolean(action.busy)} onClick={() => action.run('pdf', () => downloadOpsPdf(p, days, opsSource), 'PDF를 내려받았습니다.')}>{action.busy === 'pdf' ? 'PDF 만드는 중…' : 'PDF 내려받기'}</button>
+          <button type="button" className="console-secondary" disabled={Boolean(action.busy)} onClick={() => { setPdfWait(0); action.run('pdf', () => downloadOpsPdf(p, days, opsSource, setPdfWait), 'PDF를 내려받았습니다.') }}>{action.busy === 'pdf' ? `PDF 만드는 중… ${pdfWait ? `${pdfWait}초` : ''}` : 'PDF 내려받기'}</button>
+          {action.busy === 'pdf' && <small className="console-muted">운영 기록이 많으면 몇 분 걸립니다. 이 화면을 열어 두세요.</small>}
         </div>
       </div>
       <Feedback action={action}/>
