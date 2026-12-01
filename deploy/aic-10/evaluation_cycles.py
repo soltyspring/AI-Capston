@@ -13,6 +13,9 @@ WINDOW = 100
 BASE = ('round_robin','shortest_eval','shadow_eval')
 # v4 policies use their own length forecast, so only BASE shares one forecast per request.
 POLICIES = BASE + ('v4_eval','v4_sched')
+# Friend's attention RL (rl_attn routing, and with the rl_smart queue). It learns online and corrects the forecast itself.
+RL_POLICIES = ('rl_eval','rl_smart')
+POLICIES = POLICIES + RL_POLICIES
 
 
 def stage(start, index):

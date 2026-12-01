@@ -92,7 +92,7 @@ function DataTable({columns, rows}) {
 }
 
 function CycleChart({title,unit,results,series}) {
-  const palette=['#2164d1','#21845b','#8364ca']
+  const palette=['#2164d1','#21845b','#8364ca','#c2410c','#0e7490','#b42363','#6b7280']
   const values=results.flatMap(row=>series.map(([,value])=>value(row))).filter(Number.isFinite)
   const max=Math.max(1,...values)*1.12
   const y=value=>132-108*value/max
@@ -140,7 +140,7 @@ function KoreanHoldout({data}) {
 }
 
 function V4Trials({data,second,third}) {
-  const names={round_robin:'Round Robin',shadow_eval:'실험 LinUCB',v4_eval:'v4 완료 시간 모델',v4_sched:'v4 + 짧은 요청 우선'}
+  const names={round_robin:'Round Robin',shadow_eval:'실험 LinUCB',v4_eval:'v4 완료 시간 모델',v4_sched:'v4 + 짧은 요청 우선',rl_eval:'어텐션 RL',rl_smart:'어텐션 RL + 스마트 대기열'}
   const n=(v,u='')=>Number.isFinite(v)?`${format(v)}${u}`:'—'
   const offline=data?.offline
   const average=(rows,policy,pick)=>{const vals=rows.filter(r=>r.policy===policy).map(pick).filter(Number.isFinite);return vals.length?vals.reduce((a,b)=>a+b,0)/vals.length:null}
@@ -191,8 +191,9 @@ function EvaluationCycles({data}) {
   const [metric,setMetric]=useState('first_p95')
   const results=data?.results??[]
   const latest=results.at(-1)
-  const policies=[['Round Robin','round_robin'],['예상 완료 시간 최소','shortest_eval'],['실험 LinUCB','shadow_eval'],['v4.1 배정','v4_eval'],['v4.1 + 짧은 요청 우선','v4_sched']]
+  const policies=[['Round Robin','round_robin'],['예상 완료 시간 최소','shortest_eval'],['실험 LinUCB','shadow_eval'],['v4.1 배정','v4_eval'],['v4.1 + 짧은 요청 우선','v4_sched'],['어텐션 RL','rl_eval'],['어텐션 RL + 스마트 대기열','rl_smart']]
   const v4Rows=results.filter(r=>r.policies?.v4_sched)
+  const rlRows=results.filter(r=>r.policies?.rl_smart)
   const mean=(rows,pick)=>{const vals=rows.map(pick).filter(Number.isFinite);return vals.length?vals.reduce((a,b)=>a+b,0)/vals.length:null}
   const n=(v,u='')=>Number.isFinite(v)?`${format(Math.round(v*10)/10)}${u}`:'—'
   const model=data?.v4_model
@@ -207,11 +208,15 @@ function EvaluationCycles({data}) {
     </select></label>
     <CycleChart title="서버 배정 정책 비교" unit={metric==='failures'?'건':metric==='over_2s_pct'?'%':'초'} results={results}
       series={policies.map(([label,key])=>[label,r=>r.policies[key]?.[metric]])}/>
-    <p className="analysis-note">같은 질문·동시 요청 수·출력 한도로 실제 GPU에서 비교합니다. v4.1 두 정책은 자체 예측기를 쓰고, 나머지 세 정책은 같은 예측기를 공유합니다.</p>
+    <p className="analysis-note">같은 질문·동시 요청 수·출력 한도로 실제 GPU에서 비교합니다. v4.1 두 정책은 자체 예측기를, 어텐션 RL 두 정책은 RL이 스스로 보정한 예측을 쓰고, 나머지 세 정책은 같은 예측기를 공유합니다.</p>
     <h4>v4.1 상시 비교 · 함께 측정한 평가 구간 {v4Rows.length}개 평균</h4>
     {v4Rows.length>0?<DataTable columns={['정책','첫 응답 P95','2초 초과율','완료 평균','완료 P95']}
       rows={policies.map(([label,key])=>[label,n(mean(v4Rows,r=>r.policies[key]?.first_p95),'초'),n(mean(v4Rows,r=>r.policies[key]?.over_2s_pct),'%'),n(mean(v4Rows,r=>r.policies[key]?.completion_mean),'초'),n(mean(v4Rows,r=>r.policies[key]?.completion_p95),'초')])}/>
       :<p className="analysis-note">v4.1 정책을 포함한 첫 평가 구간이 끝나면 표시합니다.</p>}
+    <h4>어텐션 RL 상시 비교 · 함께 측정한 평가 구간 {rlRows.length}개 평균</h4>
+    {rlRows.length>0?<DataTable columns={['정책','첫 응답 P95','2초 초과율','완료 평균','완료 P95']}
+      rows={policies.map(([label,key])=>[label,n(mean(rlRows,r=>r.policies[key]?.first_p95),'초'),n(mean(rlRows,r=>r.policies[key]?.over_2s_pct),'%'),n(mean(rlRows,r=>r.policies[key]?.completion_mean),'초'),n(mean(rlRows,r=>r.policies[key]?.completion_p95),'초')])}/>
+      :<p className="analysis-note">어텐션 RL(서버별 상태 24개를 보고 서버를 고르는 강화학습)을 포함한 첫 평가 구간이 끝나면 표시합니다. 세 서버가 모두 정상일 때 평가가 진행됩니다.</p>}
     {v4Rows.length>0&&<p className="analysis-note">같은 응답 기준 출력 예측 평균 오차: 기존 {n(mean(v4Rows,r=>r.prediction.original),'토큰')} · 형식·키워드 {n(mean(v4Rows,r=>r.prediction.candidate),'토큰')} · v4.1 {n(mean(v4Rows,r=>r.prediction.v4),'토큰')}</p>}
     <h4>v4.1 자동 재학습</h4>
     <p className="analysis-note">{model?`실험 데이터 ${format(model.trained_until)}번 요청까지 학습${model.holdout?` · 최신 검증 평균 오차 ${n(model.holdout.natural_mae,'토큰')}`:''}${model.updated_at?` · ${new Date(model.updated_at*1000).toLocaleString('ko-KR',{dateStyle:'short',timeStyle:'short'})} 갱신`:''}`:'재학습 기록을 기다리는 중입니다.'} 새 실험 결과가 1,000건 쌓일 때마다 다시 학습합니다. 최신 15%를 빼고 학습한 모델이 그 구간에서 직전 채택 기록보다 5% 넘게 나쁘거나 기존 예측기보다 나쁘면 교체하지 않습니다.</p>
