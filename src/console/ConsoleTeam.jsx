@@ -72,18 +72,24 @@ export function TeamPage({me, refresh}) {
     </section>
     {admin && <section className="routing-analysis-card">
       <h3>팀원 초대</h3>
-      <p>초대 링크를 만들어 전달합니다. 받은 사람은 링크에서 바로 가입하거나, 이미 계정이 있으면 로그인 후 수락합니다.</p>
+      <p>초대 링크를 만들고{me.email_available ? ' 받는 사람에게 메일로 보냅니다' : ' 직접 전달합니다'}. 받은 사람은 링크에서 바로 가입하거나, 이미 계정이 있으면 로그인 후 수락합니다.</p>
       <form className="console-form" onSubmit={async event => {
         event.preventDefault()
-        const result = await action.run('invite', () => call('/invites', {body: form}), `${form.email}에게 보낼 초대 링크를 만들었습니다.`)
-        if (result) { setLink({email: form.email, url: inviteUrl(result.token)}); setForm({email: '', role: form.role}); load() }
+        const result = await action.run('invite', () => call('/invites', {body: form}))
+        if (result) {
+          const mail = result.email?.status
+          if (mail === 'sent') action.setNotice(`${form.email}에게 초대 메일을 보냈습니다. 아래 링크를 직접 전달해도 됩니다.`)
+          else if (mail === 'failed') action.setError(`초대 링크는 만들었지만 메일 발송에 실패했습니다: ${result.email.detail} 아래 링크를 직접 전달해 주세요.`)
+          else action.setNotice(`${form.email}에게 보낼 초대 링크를 만들었습니다. 메일 발송이 설정되지 않아 링크를 직접 전달해 주세요.`)
+          setLink({email: form.email, url: inviteUrl(result.token)}); setForm({email: '', role: form.role}); load()
+        }
       }}>
         <div className="console-row">
           <label className="grow">이메일<input type="email" required maxLength={120} value={form.email} onChange={e => setForm({...form, email: e.target.value})}/></label>
           <label>권한<select value={form.role} onChange={e => setForm({...form, role: e.target.value})}>
             {['admin', 'operator', 'viewer'].filter(r => LEVEL[r] <= LEVEL[me.user.role]).map(r => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}</select></label>
         </div>
-        <div className="console-actions"><button className="console-primary" disabled={Boolean(action.busy)}><Plus size={15}/>초대 링크 만들기</button></div>
+        <div className="console-actions"><button className="console-primary" disabled={Boolean(action.busy)}><Plus size={15}/>{me.email_available ? '초대 메일 보내기' : '초대 링크 만들기'}</button></div>
       </form>
       {link && <CopyBox label={`${link.email} 초대 링크 (이 화면을 벗어나면 다시 볼 수 없습니다)`} value={link.url}/>}
       {data?.invites?.length > 0 && <div className="routing-analysis-table console-table"><table>

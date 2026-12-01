@@ -3,6 +3,7 @@ OpenAI-compatible gateway (`/api/gateway/v1/...`) that customer services call wi
 import asyncio
 import hashlib
 import json
+import os
 import secrets
 import time
 from collections import defaultdict, deque
@@ -12,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from backend import console_engine as engine
+from backend import console_mail as mail
 from backend import console_notify as notify
 from backend import console_secrets as secrets_store
 from backend import console_store as store
@@ -47,6 +49,30 @@ class AcceptIn(BaseModel):
     name: str | None = Field(default=None, max_length=40)
     password: str | None = Field(default=None, min_length=8, max_length=128)
     title: str = Field(default='', max_length=40)
+
+
+class MailTestIn(BaseModel):
+    to: str | None = Field(default=None, max_length=120)
+
+
+def console_base(request):
+    """Absolute console URL for links in e-mails. AICAP_CONSOLE_PUBLIC_URL wins (it is what users open);
+    otherwise the address the request came in on."""
+    configured = os.environ.get('AICAP_CONSOLE_PUBLIC_URL', '').strip()
+    return (configured or str(request.base_url)).rstrip('/')
+
+
+def send_invite_mail(request, session, email, role, token):
+    if not mail.available():
+        return {'status': 'disabled'}
+    url = f"{console_base(request)}/#console/invite/{token}"
+    subject, text, rich = mail.invite_message(session['workspace'], session.get('name') or session['email'],
+                                              store.ROLE_LABELS.get(role, role), url, INVITE_DAYS)
+    try:
+        mail.send(email, subject, text, rich)
+    except mail.MailError as error:
+        return {'status': 'failed', 'detail': str(error)}
+    return {'status': 'sent'}
 
 
 class SwitchIn(BaseModel):
@@ -139,7 +165,9 @@ def router(set_cookie, csrf):
             db.execute('''INSERT INTO invites (workspace_id,email,role,token_hash,created_by,created_at,expires_at)
                 VALUES (?,?,?,?,?,?,?)''', (session['workspace_id'], email, body.role, hash_token(token), session['user_id'],
                                             store.now(), store.now() + INVITE_DAYS*86400))
-        return {'token': token, 'path': f'#console/invite/{token}', 'expires_days': INVITE_DAYS}
+        # The invite stands even when mail fails; the console keeps showing the copyable link.
+        sent = send_invite_mail(request, session, email, body.role, token)
+        return {'token': token, 'path': f'#console/invite/{token}', 'expires_days': INVITE_DAYS, 'email': sent}
 
     @api.delete('/invites/{invite_id}')
     def revoke_invite(invite_id: int, session=Depends(ADMIN)):
@@ -270,6 +298,30 @@ def router(set_cookie, csrf):
         return {'ok': True}
 
     # ---------- notification channels ----------
+    @api.get('/mail')
+    def mail_status(session=Depends(OWNER)):
+        return mail.status()
+
+    @api.post('/mail/test')
+    async def mail_test(body: MailTestIn, session=Depends(OWNER)):
+        if not mail.available():
+            raise HTTPException(409, '메일 발송 서버(SMTP)가 설정되지 않았습니다. 서버의 console.env에 AICAP_SMTP_* 값을 넣고 재시작해 주세요.')
+        to = (body.to or session['email']).strip()
+        if not mail.EMAIL.match(to):
+            raise HTTPException(422, '받는 메일 주소가 올바르지 않습니다.')
+        window = rate_windows[('mail-test', session['workspace_id'])]
+        while window and window[0] < time.time() - 600:
+            window.popleft()
+        if len(window) >= 5:
+            raise HTTPException(429, '테스트 메일은 10분에 5통까지 보낼 수 있습니다.')
+        window.append(time.time())
+        subject, text, rich = mail.test_message(session['workspace'], session.get('name') or session['email'])
+        try:
+            await mail.send_async(to, subject, text, rich)
+        except mail.MailError as error:
+            raise HTTPException(502, str(error)) from None
+        return {'status': 'sent', 'to': to}
+
     @api.get('/channels')
     def channels(session=Depends(VIEW)):
         with store.connect() as db:

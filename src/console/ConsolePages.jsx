@@ -723,7 +723,14 @@ export function ReportPage() {
 
 // ---------- settings ----------
 
-export function SettingsPage({me, refresh}) {
+export function SettingsPage(props) {
+  return <>
+    <ProfileSettings {...props}/>
+    {props.me.user.role === 'owner' && <MailSettings me={props.me}/>}
+  </>
+}
+
+function ProfileSettings({me, refresh}) {
   const action = useAction()
   const [profile, setProfile] = useState(null)
   useEffect(() => { call('/profile').then(setProfile).catch(e => action.setError(e.message)) }, [])
@@ -776,5 +783,29 @@ export function SettingsPage({me, refresh}) {
       <Feedback action={action}/>
     </form>
     <p className="console-muted">계정: {me.user.email} · 역할 {me.user.role === 'owner' ? '소유자' : me.user.role}</p>
+  </section>
+}
+
+function MailSettings({me}) {
+  const action = useAction()
+  const [mail, setMail] = useState(null), [to, setTo] = useState(me.user.email)
+  useEffect(() => { call('/mail').then(setMail).catch(e => action.setError(e.message)) }, [])
+  const TLS = {starttls: 'STARTTLS', ssl: 'SSL/TLS', none: '암호화 없음'}
+  return <section className="routing-analysis-card">
+    <h3>메일 발송 (SMTP)</h3>
+    <p>팀 초대 링크와 메일 알림 채널이 이 설정으로 발송됩니다. 계정과 비밀번호는 서버의 console.env에만 두고 화면에는 표시하지 않습니다.</p>
+    {mail && (mail.configured
+      ? <dl className="console-roles">
+          <div><dt>발송 서버</dt><dd>{mail.host}:{mail.port} · {TLS[mail.tls] || mail.tls}{mail.auth ? ' · 로그인 사용' : ''}</dd></div>
+          <div><dt>보내는 사람</dt><dd>{mail.from_name} &lt;{mail.sender}&gt;</dd></div>
+        </dl>
+      : <p className="console-notice">메일 발송이 설정되지 않았습니다. 서버의 ~/.config/aicap/console.env에 AICAP_SMTP_HOST·PORT·USER·PASSWORD·FROM을 넣고 콘솔을 재시작하세요. 그 전까지 초대는 복사할 수 있는 링크로만 전달됩니다.</p>)}
+    {mail?.configured && <form className="console-form" onSubmit={event => { event.preventDefault(); action.run('test', () => call('/mail/test', {body: {to}}), `${to}로 테스트 메일을 보냈습니다. 받은편지함(스팸함 포함)을 확인해 주세요.`) }}>
+      <div className="console-row">
+        <label className="grow">받는 주소<input type="email" required maxLength={120} value={to} onChange={e => setTo(e.target.value)}/></label>
+      </div>
+      <div className="console-actions"><button className="console-primary" disabled={Boolean(action.busy)}><Send size={15}/>{action.busy ? '보내는 중…' : '테스트 메일 보내기'}</button></div>
+    </form>}
+    <Feedback action={action}/>
   </section>
 }

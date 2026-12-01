@@ -11,11 +11,11 @@ import re
 import smtplib
 import socket
 import time
-from email.message import EmailMessage
 from urllib.parse import urlsplit
 
 import httpx
 
+from backend import console_mail as mail
 from backend import console_secrets as secrets_store
 from backend import console_store as store
 
@@ -27,13 +27,8 @@ PHONE = re.compile(r'^\+?[0-9\-]{8,16}$')
 
 
 def smtp_config():
-    host = os.environ.get('AICAP_SMTP_HOST')
-    if not host:
-        return None
-    return {'host': host, 'port': int(os.environ.get('AICAP_SMTP_PORT', '587')),
-            'user': os.environ.get('AICAP_SMTP_USER'), 'password': os.environ.get('AICAP_SMTP_PASSWORD'),
-            'sender': os.environ.get('AICAP_SMTP_FROM') or os.environ.get('AICAP_SMTP_USER'),
-            'starttls': os.environ.get('AICAP_SMTP_STARTTLS', '1') == '1'}
+    """Kept for callers that only need to know whether mail is set up; see console_mail."""
+    return mail.config() if mail.available() else None
 
 
 def allow_private():
@@ -104,24 +99,8 @@ def text_for(alert):
 async def deliver(kind, target, alert, client):
     text = text_for(alert)
     if kind == 'email':
-        config = smtp_config()
-        if not config:
-            raise RuntimeError('SMTP 설정이 없습니다.')
-        message = EmailMessage()
-        message['Subject'] = text.splitlines()[0]
-        message['From'] = config['sender']
-        message['To'] = target['to']
-        message.set_content(text)
-
-        def send():
-            with smtplib.SMTP(config['host'], config['port'], timeout=15) as smtp:
-                if config['starttls']:
-                    smtp.starttls()
-                if config['user']:
-                    smtp.login(config['user'], config['password'] or '')
-                smtp.send_message(message)
-        await asyncio.to_thread(send)
-        return 'sent'
+        subject, plain, rich = mail.alert_message(text)
+        return await mail.send_async(target['to'], subject, plain, rich)
     await asyncio.to_thread(resolve_public, target['url'])
     payload = ({'text': text} if kind == 'slack' else {'content': text[:1900]} if kind == 'discord' else
                {'to': target['to'], 'text': text[:300]} if kind == 'sms' else
