@@ -152,8 +152,8 @@ def invite_message(workspace, inviter, role_label, url, days):
     subject = f'[QLess] {workspace} 팀에 초대되었습니다'
     lines = [f'{inviter}님이 QLess 콘솔의 {workspace} 팀에 {role_label} 권한으로 초대했습니다.',
              f'아래 링크에서 가입하거나, 이미 계정이 있으면 로그인한 뒤 초대를 수락해 주세요. 링크는 {days}일 동안 한 번만 쓸 수 있습니다.']
-    text = '\n\n'.join(lines + [url, '초대를 예상하지 못했다면 이 메일을 무시해 주세요.'])
-    return subject, text, _layout(f'{workspace} 팀 초대', lines + ['초대를 예상하지 못했다면 이 메일을 무시해 주세요.'],
+    text = '\n\n'.join(lines + [url, '초대한 분을 모르시거나 잘못 받은 메일이라면 무시하셔도 됩니다.'])
+    return subject, text, _layout(f'{workspace} 팀 초대', lines + ['초대한 분을 모르시거나 잘못 받은 메일이라면 무시하셔도 됩니다.'],
                                   ('초대 수락하기', url))
 
 
