@@ -91,6 +91,50 @@ class PortTests(unittest.TestCase):
                                   for r in rows]
             self.assertEqual(strip(rows_a), strip(rows_b))
 
+    def test_rl_attn_config_without_rl_falls_back_to_linucb(self):
+        # With "policy": "rl_attn", requests that do not carry the RL (benchmarks, probes) must route like LinUCB.
+        if "policy == 'rl_attn' and rl is None" not in Path(ported.__file__).read_text(encoding='utf-8'):
+            self.skipTest('production switch patch not applied')
+        live = load_live()
+
+        async def run(module, policy):
+            state = make_state()
+            state.config['policy'] = policy
+            d = module.Dispatcher(state)
+            picks = []
+            for i in range(7):
+                server, _, _, _, rows = await d.reserve(300 + i, 120, include_details=True)
+                picks.append((server['id'], [r.get('selection_method') for r in rows if r.get('selected')]))
+            return picks
+
+        self.assertEqual(asyncio.run(run(live, 'linucb')), asyncio.run(run(ported, 'rl_attn')))
+
+    def test_production_requests_use_rl_with_smart_queue(self):
+        async def run():
+            state = make_state()
+            state.config['policy'] = 'rl_attn'
+            d = ported.Dispatcher(state)
+            rl = FactoredAttentionRL(None)
+            served = []
+
+            async def one(i):
+                server, _, _, work = await d.reserve(250 + 40 * (i % 6), 80 + 70 * (i % 5), rl=rl, smart=True)
+                await asyncio.sleep(.01 * (i % 4))
+                async with d.condition:
+                    context = state.rl_contexts.pop(work)
+                    rl.observe_complete(server['id'], context, .4, True, actual_input_tokens=250,
+                                        actual_output_tokens=90, predicted_output_tokens=100)
+                    release(state, server, work)
+                    d.condition.notify_all()
+                served.append(server['id'])
+
+            await asyncio.wait_for(asyncio.gather(*(one(i) for i in range(30))), 20)
+            self.assertEqual(len(served), 30)
+            self.assertFalse(d.waiters)
+            self.assertFalse(d.smart)
+            self.assertEqual(rl.completions, 30)
+        asyncio.run(run())
+
     def test_rl_eval_routes_with_context_and_caps_batch(self):
         async def run():
             state = make_state()
