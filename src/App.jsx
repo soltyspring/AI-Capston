@@ -51,7 +51,7 @@ export default function App() {
   useEffect(() => { document.title = `${title} · QLess` }, [title])
   return <div className={`app-shell integrated-dashboard ${menu ? 'menu-open' : ''}`}>
     <aside>
-      <a className="brand" href="#console/overview" onClick={() => setMenu(false)}><span aria-hidden="true">Q</span><div>QLess<small>AI 서버 로드밸런서</small></div></a>
+      <a className="brand" href="#console/overview" onClick={() => setMenu(false)}><div>QLess<small>AI 서버 로드밸런서</small></div></a>
       <nav aria-label="솔루션 콘솔 메뉴"><p>솔루션 콘솔</p>
         {TABS.map(([key, label, Icon]) => link(`#console/${key}`, label, Icon, page === 'console' && consoleTab(hash) === key))}
       </nav>

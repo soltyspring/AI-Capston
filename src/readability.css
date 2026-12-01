@@ -218,7 +218,6 @@ button:focus-visible, a:focus-visible, select:focus-visible, summary:focus-visib
 
 /* sidebar brand + collapsible dashboard group; header shows the area above the page title */
 .integrated-dashboard aside .brand { padding: 0 8px 18px; color: inherit; text-decoration: none; }
-.integrated-dashboard aside .brand > span { width: 36px; height: 36px; border-radius: 11px; color: #fff; font-weight: 850; }
 .integrated-dashboard aside .brand div { font-size: 19px; }
 .integrated-dashboard aside .brand small { margin-top: 3px; letter-spacing: 0; font-size: 11px; }
 .integrated-dashboard .nav-group-toggle { display: flex; align-items: center; justify-content: space-between; width: 100%; margin: 6px 0 2px; padding: 6px 12px; border: 0; border-radius: 8px; background: none; font: 700 11px Pretendard, sans-serif; letter-spacing: .12em; color: #64748b; cursor: pointer; }
