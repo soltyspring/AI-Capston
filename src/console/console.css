@@ -139,7 +139,7 @@
 .console-auth-form{border:1px solid var(--console-line);border-radius:16px;padding:18px}
 .console-auth-form .console-segment{justify-self:start}
 .console-logo img{max-height:44px;max-width:160px;object-fit:contain}
-.console-document{background:#fff;border:1px solid var(--console-line);border-radius:4px;padding:clamp(20px,5vw,56px);color:#111;font-size:14px;line-height:1.6;box-shadow:0 4px 18px rgba(25,31,40,.06)}
+.console-document{font-family:Pretendard,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#fff;border:1px solid var(--console-line);border-radius:4px;padding:clamp(20px,5vw,56px);color:#111;font-size:14px;line-height:1.6;box-shadow:0 4px 18px rgba(25,31,40,.06)}
 .console-document header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;border-bottom:2px solid #111;padding-bottom:12px}
 .console-doc-brand{display:flex;gap:10px;align-items:center}
 .console-doc-brand img{max-height:40px;max-width:140px;object-fit:contain}

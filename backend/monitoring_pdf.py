@@ -56,7 +56,8 @@ def render_pdf(data):
 
 def _render(data):
     output = BytesIO()
-    canvas = Canvas(output, pagesize=A4, pageCompression=1)
+    # Start in Pretendard so the PDF never falls back to (or declares) the built-in Helvetica.
+    canvas = Canvas(output, pagesize=A4, pageCompression=1, initialFontName='QLessBody', initialFontSize=10)
     width, height = A4
     left, right = 42, width-42
     document = data.get('document', {})
