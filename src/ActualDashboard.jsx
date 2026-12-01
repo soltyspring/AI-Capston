@@ -1,11 +1,12 @@
 import React, {useEffect, useRef, useState} from 'react'
+import {API_ROOT} from './apiRoot.js'
 import {Activity, Clock3, GitBranch, Send, Server, Zap} from 'lucide-react'
 import {savedAnswers, saveAnswer} from './savedAnswers.js'
 
 const ids=['ai','ai1','ai2'], colors=['#1a8c67','#427bbb','#8669b5']
 const failureLabels={queue_overflow:'대기열 초과',queue_timeout:'대기 시간 초과',request_limit:'요청 한도 초과',hourly_request_limit:'시간당 요청 한도',invalid_or_over_limit_input:'입력 검증 실패',upstream_error:'모델 서버 오류',no_healthy_server:'사용 가능한 서버 없음',request_timeout:'요청 시간 초과',client_disconnected:'연결 종료',stream_ended_without_completion:'완료 이벤트 없음',empty_prompt:'빈 질문'}
 const examples=['GPU 서버의 역할을 한 문장으로 설명해줘.','로드밸런서는 왜 필요한가요?','인공지능 모델의 토큰이란 무엇인가요?','서버 대기열은 무엇인가요?','GPU 메모리는 어떤 역할을 하나요?','AI 추론이란 무엇인가요?','응답 지연 시간은 무엇인가요?','트래픽 분산의 장점을 알려줘.','서버 부하가 높다는 것은 무슨 뜻인가요?']
-const api=`${import.meta.env.BASE_URL}api/control`
+const api=`${API_ROOT}/control`
 const val=(n,unit='')=>typeof n==='number'&&Number.isFinite(n)?`${Number(n.toFixed(1)).toLocaleString()}${unit}`:'—'
 function memoryPercent(server) {
   const used=server?.gpu_memory_used_mib, total=server?.gpu_memory_total_mib

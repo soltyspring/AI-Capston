@@ -1,4 +1,5 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react'
+import {API_ROOT} from '../apiRoot.js'
 import {CheckCircle2, Circle, CircleSlash, Loader2, Plus, Printer, Send, Trash2, Upload, XCircle} from 'lucide-react'
 import {ALERT_STATUS, call, CLUSTER, date, duration, HEALTH, INSTALL, ms, number, SEVERITY, when} from './api.js'
 
@@ -450,7 +451,7 @@ export function PlaygroundPage({cluster, me}) {
 
 // ---------- alerts ----------
 
-const OPS_API = `${import.meta.env.BASE_URL}api/monitoring-local/ops`
+const OPS_API = `${API_ROOT}/monitoring-local/ops`
 
 function OpsInsights() {
   const [window_, setWindow] = useState('24h'), [source, setSource] = useState('local'), [data, setData] = useState(undefined), [open, setOpen] = useState(null)
@@ -636,7 +637,7 @@ function summarize(report) {
 async function downloadOpsPdf(profile, days, source) {
   // The monitoring PDF (operating DB + server logs) takes its letterhead from the console profile.
   const clip = (value, size) => (value || '').slice(0, size)
-  const response = await fetch(`${import.meta.env.BASE_URL}api/monitoring-local/report.pdf`, {
+  const response = await fetch(`${API_ROOT}/monitoring-local/report.pdf`, {
     method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({source, period: {1: 'day', 7: 'week', 30: 'month'}[days], header: {
       company: clip(profile.company_name, 60), department: clip(profile.department, 45), role: clip(profile.author_title, 40),

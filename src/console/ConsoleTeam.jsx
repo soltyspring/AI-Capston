@@ -1,4 +1,5 @@
 import React, {useEffect, useState} from 'react'
+import {API_ROOT} from '../apiRoot.js'
 import {Copy, KeyRound, Plus, Send, Trash2} from 'lucide-react'
 import {call, date, number, when} from './api.js'
 
@@ -225,7 +226,7 @@ export function ApiKeysPage({me, clusters}) {
   const load = () => call('/api-keys').then(setKeys).catch(e => action.setError(e.message))
   useEffect(() => { if (can(me, 'admin')) load() }, [])
   if (!can(me, 'admin')) return <NeedRole me={me} level="admin"/>
-  const base = `${window.location.origin}${import.meta.env.BASE_URL}api/gateway/v1`
+  const base = `${window.location.origin}${API_ROOT}/gateway/v1`
   const sample = created ? `curl ${base}/chat/completions \\\n  -H "Authorization: Bearer ${created.key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"messages":[{"role":"user","content":"안녕하세요"}]}'` : ''
   return <>
     <section className="routing-analysis-card">

@@ -1,4 +1,5 @@
 import React, {useEffect, useRef, useState} from 'react'
+import {API_ROOT} from './apiRoot.js'
 import {CalendarDays, Download, MessageSquareText, Send} from 'lucide-react'
 import './monitoring-assistant.css'
 
@@ -23,7 +24,7 @@ const generationLabel = {
 }
 
 async function post(action, body) {
-  const response = await fetch(`${import.meta.env.BASE_URL}api/monitoring-local/${action}`, {
+  const response = await fetch(`${API_ROOT}/monitoring-local/${action}`, {
     method:'POST', credentials:'same-origin', cache:'no-store',
     headers:{'Content-Type':'application/json'}, body:JSON.stringify(body),
   })

@@ -1,4 +1,5 @@
 import React, {useEffect, useState} from 'react'
+import {API_ROOT} from './apiRoot.js'
 import './routing-analysis.css'
 import lengthComparison from './output-length-comparison.json'
 
@@ -6,7 +7,7 @@ const MonitoringAssistant = import.meta.env.DEV && ['localhost', '127.0.0.1', '[
   ? React.lazy(() => import('./MonitoringAssistant.jsx'))
   : null
 
-const controlApi = `${import.meta.env.BASE_URL}api/control`
+const controlApi = `${API_ROOT}/control`
 const policyLabels = {linucb:'LinUCB',round_robin:'Round Robin',shortest_predicted:'예상 완료 시간 최소'}
 
 // Read-only snapshot of the live router's SQLite outcomes, grouped in KST.

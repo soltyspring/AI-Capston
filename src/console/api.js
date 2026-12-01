@@ -1,4 +1,5 @@
-const BASE = `${import.meta.env.BASE_URL}api/console`
+import {API_ROOT} from '../apiRoot.js'
+const BASE = `${API_ROOT}/console`
 
 export class ApiError extends Error {
   constructor(message, status) { super(message); this.status = status }
