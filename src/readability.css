@@ -215,3 +215,14 @@ button:focus-visible, a:focus-visible, select:focus-visible, summary:focus-visib
 .integrated-dashboard aside nav a { min-height: 38px; padding: 8px 12px; font-size: 14px; }
 .integrated-dashboard aside nav p { margin: 10px 12px 4px; }
 .integrated-dashboard aside nav + nav { margin-top: 14px; padding-top: 8px; border-top: 1px solid var(--line); }
+
+/* sidebar brand + collapsible dashboard group; header shows the area above the page title */
+.integrated-dashboard aside .brand { padding: 0 8px 18px; color: inherit; text-decoration: none; }
+.integrated-dashboard aside .brand > span { width: 36px; height: 36px; border-radius: 11px; color: #fff; font-weight: 850; }
+.integrated-dashboard aside .brand div { font-size: 19px; }
+.integrated-dashboard aside .brand small { margin-top: 3px; letter-spacing: 0; font-size: 11px; }
+.integrated-dashboard .nav-group-toggle { display: flex; align-items: center; justify-content: space-between; width: 100%; margin: 6px 0 2px; padding: 6px 12px; border: 0; border-radius: 8px; background: none; font: 700 11px Pretendard, sans-serif; letter-spacing: .12em; color: #64748b; cursor: pointer; }
+.integrated-dashboard .nav-group-toggle:hover { background: #ebeef2; color: #0f172a; }
+.integrated-dashboard .nav-group-toggle svg { transition: transform .2s; }
+.integrated-dashboard .nav-group-toggle[aria-expanded="false"] svg { transform: rotate(-90deg); }
+.integrated-dashboard .simulation-app .title .title-area { margin: 0 0 2px; font-size: 12px; font-weight: 650; color: #64748b; display: block; }

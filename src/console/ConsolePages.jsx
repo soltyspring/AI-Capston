@@ -1,6 +1,6 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react'
 import {API_ROOT} from '../apiRoot.js'
-import {CheckCircle2, Circle, CircleSlash, KeyRound, Loader2, Plus, Printer, Send, Trash2, Upload, XCircle} from 'lucide-react'
+import {ArrowRight, CheckCircle2, Circle, CircleSlash, KeyRound, Loader2, Plus, Printer, Send, Trash2, Upload, XCircle} from 'lucide-react'
 import {ALERT_STATUS, call, CLUSTER, date, duration, HEALTH, INSTALL, ms, number, SEVERITY, when} from './api.js'
 
 const go = tab => { window.location.hash = `#console/${tab}` }
@@ -41,6 +41,9 @@ function NeedActive({cluster, children}) {
 export function OverviewPage({me, clusters, setClusterId, refresh}) {
   const action = useAction()
   const done = me.onboarding.filter(step => step.done).length
+  const next = me.onboarding.find(step => !step.done)
+  // 'cluster' is done on this page, so that step scrolls to the create section instead of switching pages.
+  const open = key => key === 'cluster' ? document.getElementById('console-create-cluster')?.scrollIntoView({behavior: 'smooth', block: 'start'}) : go(targets[key])
   const targets = {profile: 'settings', cluster: 'overview', servers: 'clusters', deploy: 'deploy', loadtest: 'loadtest', chat: 'playground', rag: 'knowledge'}
   async function create(kind) {
     const created = await action.run(kind, () => kind === 'empty'
@@ -50,14 +53,17 @@ export function OverviewPage({me, clusters, setClusterId, refresh}) {
   }
   return <>
     <section className="routing-analysis-card">
-      <div className="console-heading"><div><h3>도입 단계</h3><p>{done}/{me.onboarding.length}단계 완료 · 단계를 누르면 해당 화면으로 이동합니다.</p></div></div>
+      <div className="console-heading"><div><h3>도입 단계</h3><p>{done === me.onboarding.length ? '모든 단계를 마쳤습니다. 운영 보고서와 알림으로 계속 관리하세요.' : `${me.onboarding.length}단계 중 ${done}단계 완료`}</p></div>
+        {next && <button type="button" className="console-primary" onClick={() => open(next.key)}>다음: {next.label}<ArrowRight size={15} aria-hidden="true"/></button>}</div>
+      <div className="console-progress" role="progressbar" aria-valuemin={0} aria-valuemax={me.onboarding.length} aria-valuenow={done} aria-label="도입 진행률">
+        <span style={{width: `${Math.round(done / me.onboarding.length * 100)}%`}}/></div>
       <ol className="console-steps">{me.onboarding.map((step, index) => <li key={step.key}>
-        <button type="button" onClick={() => go(targets[step.key])} className={step.done ? 'done' : ''}>
-          {step.done ? <CheckCircle2 size={20} aria-hidden="true"/> : <Circle size={20} aria-hidden="true"/>}
-          <span><small>{index + 1}단계</small>{step.label}</span><em>{step.done ? '완료' : '진행 전'}</em>
+        <button type="button" onClick={() => open(step.key)} className={step.done ? 'done' : step === next ? 'next' : ''} aria-current={step === next ? 'step' : undefined}>
+          {step.done ? <CheckCircle2 size={20} aria-hidden="true"/> : <span className="console-step-no" aria-hidden="true">{index + 1}</span>}
+          <span>{step.label}{step.done ? <small>완료</small> : step === next ? <small>지금 할 단계</small> : null}</span>
         </button></li>)}</ol>
     </section>
-    <section className="routing-analysis-card">
+    <section className="routing-analysis-card" id="console-create-cluster">
       <h3>클러스터 만들기</h3>
       <p>클러스터는 로드밸런서 1대와 그 아래 GPU 서버들로 구성됩니다. 만든 뒤에도 서버를 자유롭게 추가·삭제할 수 있습니다.</p>
       <div className="console-cards three">

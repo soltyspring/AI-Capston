@@ -160,11 +160,10 @@ export default function ConsoleApp() {
     alerts: AlertsPage, knowledge: KnowledgePage, report: ReportPage, settings: SettingsPage, team: TeamPage,
     integrations: IntegrationsPage, apikeys: ApiKeysPage}[tab]
   return <div className="routing-analysis console">
-    <section className="routing-analysis-intro console-top">
-      <div>
-        <span className="routing-analysis-kicker">{me.user.workspace} · {me.user.plan === 'trial' ? '체험판' : me.user.plan}</span>
-        <h2>QLess 솔루션 콘솔</h2>
-        <small>{me.user.name}{me.user.title ? ` · ${me.user.title}` : ''} · {me.user.email} · 권한 {me.user.role_label}</small>
+    <section className="console-toolbar" aria-label="계정·클러스터">
+      <div className="console-whoami">
+        <strong>{me.user.workspace}</strong><span className="console-chip info">{me.user.plan === 'trial' ? '체험판' : me.user.plan}</span>
+        <small>{me.user.name}{me.user.title ? ` · ${me.user.title}` : ''} · {me.user.role_label}</small>
       </div>
       <div className="console-top-actions">
         {me.workspaces > 1 && <WorkspacePicker current={me.user.workspace_id} onSwitched={() => {setState('loading'); refresh()}}/>}

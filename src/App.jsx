@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { Activity, Clock3, Database, GitBranch, LayoutDashboard, Menu, Server, Terminal } from 'lucide-react'
+import { Activity, ChevronDown, Clock3, Database, GitBranch, LayoutDashboard, Menu, Server, Terminal } from 'lucide-react'
 import ActualDashboard from './ActualDashboard.jsx'
 import RoutingAnalysis from './RoutingAnalysis.jsx'
 import { TABS } from './console/tabs.js'
@@ -27,6 +27,9 @@ export default function App() {
   const [hash, setHash] = useState(currentHash)
   const [menu, setMenu] = useState(false)
   const page = pageFor(hash)
+  // The live dashboard group stays folded while working in the console, so the console menu fits on screen.
+  const [dashOpen, setDashOpen] = useState(page !== 'console')
+  useEffect(() => { if (page !== 'console') setDashOpen(true) }, [page])
   useEffect(() => {
     const update = () => setHash(currentHash())
     window.addEventListener('hashchange', update)
@@ -40,20 +43,30 @@ export default function App() {
   }, [hash, page])
   const link = (href, label, Icon, current) => <a href={href} key={href} className={current ? 'active' : ''}
     aria-current={current ? 'page' : undefined} onClick={() => setMenu(false)}><Icon size={18}/>{label}</a>
-  const title = page === 'console' ? 'QLess 솔루션 콘솔' : page === 'analysis' ? '상세 분석' : '운영 대시보드'
+  const tabLabel = (TABS.find(([key]) => key === consoleTab(hash)) || [])[1]
+  const sectionLabel = (SECTIONS.find(([, , href]) => href === hash) || [])[1]
+  const title = page === 'console' ? (hash.startsWith('#console/invite/') ? '팀 초대' : tabLabel || '시작하기')
+    : page === 'analysis' ? '상세 분석' : sectionLabel || '대시보드'
+  const area = page === 'console' ? '솔루션 콘솔' : '운영 대시보드'
+  useEffect(() => { document.title = `${title} · QLess` }, [title])
   return <div className={`app-shell integrated-dashboard ${menu ? 'menu-open' : ''}`}>
     <aside>
+      <a className="brand" href="#console/overview" onClick={() => setMenu(false)}><span aria-hidden="true">Q</span><div>QLess<small>AI 서버 로드밸런서</small></div></a>
       <nav aria-label="솔루션 콘솔 메뉴"><p>솔루션 콘솔</p>
         {TABS.map(([key, label, Icon]) => link(`#console/${key}`, label, Icon, page === 'console' && consoleTab(hash) === key))}
       </nav>
-      <nav className="analysis-nav" aria-label="운영 대시보드 메뉴"><p>운영 대시보드</p>
-        {SECTIONS.map(([Icon, label, href]) => link(href, label, Icon, page === 'dashboard' && hash === href))}
-        {link('#analysis', '상세 분석', Activity, page === 'analysis')}
+      <nav className="analysis-nav" aria-label="운영 대시보드 메뉴">
+        <button type="button" className="nav-group-toggle" aria-expanded={dashOpen} onClick={() => setDashOpen(x => !x)}>
+          운영 대시보드<ChevronDown size={14} aria-hidden="true"/></button>
+        {dashOpen && <>
+          {SECTIONS.map(([Icon, label, href]) => link(href, label, Icon, page === 'dashboard' && hash === href))}
+          {link('#analysis', '상세 분석', Activity, page === 'analysis')}
+        </>}
       </nav>
     </aside>
     <main className="simulation-app" id="overview"><header>
       <button className="mobile-menu" aria-label="메뉴 열기" aria-expanded={menu} onClick={() => setMenu(x => !x)}><Menu/></button>
-      <div className="title"><h1>{title}</h1></div>
+      <div className="title"><p className="title-area">{area}</p><h1>{title}</h1></div>
     </header>
       {page === 'dashboard' && <div className="content"><ActualDashboard/></div>}
       {page === 'analysis' && <div className="content"><RoutingAnalysis/></div>}
