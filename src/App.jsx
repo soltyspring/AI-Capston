@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react'
-import { Activity, Boxes, Clock3, Database, GitBranch, LayoutDashboard, Menu, Server, Terminal } from 'lucide-react'
+import { Activity, Clock3, Database, GitBranch, LayoutDashboard, Menu, Server, Terminal } from 'lucide-react'
 import ActualDashboard from './ActualDashboard.jsx'
 import RoutingAnalysis from './RoutingAnalysis.jsx'
+import { TABS } from './console/tabs.js'
 
 const ConsoleApp = React.lazy(() => import('./console/ConsoleApp.jsx'))
 
-// Sidebar links point at sections of the real-server dashboard.
+// Live dashboard of the operating QLess cluster, shown as a menu group inside the console.
 const SECTIONS = [
   [LayoutDashboard, '대시보드', '#overview', 'overview'],
   [Activity, '실시간 요청 흐름', '#live-flow', 'actual-flow'],
@@ -17,8 +18,10 @@ const SECTIONS = [
 ]
 const sectionTarget = Object.fromEntries(SECTIONS.map(([, , href, id]) => [href, id]))
 
-const currentHash = () => window.location.hash || '#overview'
+// The solution console is the landing page; old dashboard links (#overview, #live-flow …) keep working.
+const currentHash = () => window.location.hash || '#console/overview'
 const pageFor = hash => hash === '#analysis' ? 'analysis' : hash.startsWith('#console') ? 'console' : 'dashboard'
+const consoleTab = hash => (hash.match(/^#console\/([a-z]+)/) || [])[1] || 'overview'
 
 export default function App() {
   const [hash, setHash] = useState(currentHash)
@@ -36,20 +39,21 @@ export default function App() {
     return () => cancelAnimationFrame(frame)
   }, [hash, page])
   const link = (href, label, Icon, current) => <a href={href} key={href} className={current ? 'active' : ''}
-    aria-current={current ? 'location' : undefined} onClick={() => setMenu(false)}><Icon size={18}/>{label}</a>
+    aria-current={current ? 'page' : undefined} onClick={() => setMenu(false)}><Icon size={18}/>{label}</a>
+  const title = page === 'console' ? 'QLess 솔루션 콘솔' : page === 'analysis' ? '상세 분석' : '운영 대시보드'
   return <div className={`app-shell integrated-dashboard ${menu ? 'menu-open' : ''}`}>
     <aside>
-      <nav aria-label="대시보드 메뉴"><p>WORKSPACE</p>
-        {SECTIONS.map(([Icon, label, href]) => link(href, label, Icon, page === 'dashboard' && hash === href))}
+      <nav aria-label="솔루션 콘솔 메뉴"><p>솔루션 콘솔</p>
+        {TABS.map(([key, label, Icon]) => link(`#console/${key}`, label, Icon, page === 'console' && consoleTab(hash) === key))}
       </nav>
-      <nav className="analysis-nav" aria-label="분석 메뉴">
+      <nav className="analysis-nav" aria-label="운영 대시보드 메뉴"><p>운영 대시보드</p>
+        {SECTIONS.map(([Icon, label, href]) => link(href, label, Icon, page === 'dashboard' && hash === href))}
         {link('#analysis', '상세 분석', Activity, page === 'analysis')}
-        {link('#console/overview', '솔루션 콘솔', Boxes, page === 'console')}
       </nav>
     </aside>
     <main className="simulation-app" id="overview"><header>
       <button className="mobile-menu" aria-label="메뉴 열기" aria-expanded={menu} onClick={() => setMenu(x => !x)}><Menu/></button>
-      <div className="title"><h1>로드밸런서 대시보드</h1></div>
+      <div className="title"><h1>{title}</h1></div>
     </header>
       {page === 'dashboard' && <div className="content"><ActualDashboard/></div>}
       {page === 'analysis' && <div className="content"><RoutingAnalysis/></div>}

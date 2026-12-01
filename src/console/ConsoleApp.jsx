@@ -1,17 +1,13 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react'
-import {Bell, BookOpenText, Boxes, ClipboardList, FileText, Gauge, KeyRound, LogOut, MessageSquareText, Plug, Rocket, Settings, Siren, Users, X} from 'lucide-react'
+import {Bell, LogOut, X} from 'lucide-react'
 import {call, SEVERITY, when} from './api.js'
+import {TABS} from './tabs.js'
 import {AlertsPage, ClustersPage, DeployPage, KnowledgePage, LoadTestPage, OverviewPage, PlaygroundPage, ReportPage, SettingsPage} from './ConsolePages.jsx'
 import {ApiKeysPage, IntegrationsPage, InvitePage, TeamPage} from './ConsoleTeam.jsx'
 import '../routing-analysis.css'
 import './console.css'
 
-export const TABS = [
-  ['overview', '시작하기', Gauge], ['clusters', '클러스터·서버', Boxes], ['deploy', '설치·배포', Rocket],
-  ['loadtest', '분배 테스트', ClipboardList], ['playground', 'AI 요청', MessageSquareText], ['alerts', '알림', Siren],
-  ['knowledge', '지식베이스 RAG', BookOpenText], ['report', '운영 보고서', FileText], ['team', '팀원', Users],
-  ['integrations', '연동·알림 채널', Plug], ['apikeys', 'API 키', KeyRound], ['settings', '회사·보고서 정보', Settings],
-]
+export {TABS}
 const inviteToken = () => (window.location.hash.match(/^#console\/invite\/([A-Za-z0-9_-]{20,100})$/) || [])[1]
 const tabFromHash = () => {
   const id = window.location.hash.replace(/^#console\/?/, '')
@@ -184,10 +180,6 @@ export default function ConsoleApp() {
         <button type="button" className="console-ghost" onClick={logout}><LogOut size={16}/>로그아웃</button>
       </div>
     </section>
-    <nav className="console-tabs" aria-label="콘솔 메뉴">
-      {TABS.map(([key, label, Icon]) => <a key={key} href={`#console/${key}`} aria-current={tab === key ? 'page' : undefined}><Icon size={16}/>{label}
-        {key === 'alerts' && unread > 0 && <b>{unread}</b>}</a>)}
-    </nav>
     <Page {...shared}/>
     <Toasts items={toasts} close={id => setToasts(previous => previous.filter(t => t.id !== id))}/>
   </div>

@@ -209,3 +209,9 @@ button:focus-visible, a:focus-visible, select:focus-visible, summary:focus-visib
 @media (prefers-reduced-motion: reduce) {
   .integrated-dashboard *, .integrated-dashboard *::before, .integrated-dashboard *::after { scroll-behavior: auto; transition: none; }
 }
+
+/* Sidebar carries the console menu (12) plus the live dashboard (8): keep items compact and let it scroll. */
+.integrated-dashboard aside { overflow-y: auto; }
+.integrated-dashboard aside nav a { min-height: 38px; padding: 8px 12px; font-size: 14px; }
+.integrated-dashboard aside nav p { margin: 10px 12px 4px; }
+.integrated-dashboard aside nav + nav { margin-top: 14px; padding-top: 8px; border-top: 1px solid var(--line); }

@@ -215,3 +215,5 @@
 .console-honeypot{position:absolute!important;left:-10000px!important;width:1px;height:1px;overflow:hidden}
 .console-fieldset small{font-weight:400;color:var(--analysis-muted)}
 .integrated-dashboard .simulation-app .console .console-table td.console-nowrap{white-space:nowrap;min-width:76px}
+.console-subform{display:grid;gap:10px;padding:12px;border-radius:10px;background:var(--console-soft)}
+.console-subform .console-copy{margin-top:0;background:#fff}

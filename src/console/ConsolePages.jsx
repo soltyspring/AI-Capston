@@ -1,6 +1,6 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react'
 import {API_ROOT} from '../apiRoot.js'
-import {CheckCircle2, Circle, CircleSlash, Loader2, Plus, Printer, Send, Trash2, Upload, XCircle} from 'lucide-react'
+import {CheckCircle2, Circle, CircleSlash, KeyRound, Loader2, Plus, Printer, Send, Trash2, Upload, XCircle} from 'lucide-react'
 import {ALERT_STATUS, call, CLUSTER, date, duration, HEALTH, INSTALL, ms, number, SEVERITY, when} from './api.js'
 
 const go = tab => { window.location.hash = `#console/${tab}` }
@@ -103,14 +103,24 @@ function Metrics({server}) {
 
 const emptyServer = {name: '', role: 'worker', host: '', ssh_port: 22, ssh_user: 'ubuntu', gpu: 'A10G', gpu_count: 1, weight: 1, endpoint: '', preinstalled: false, ssh_key_id: null}
 
-function ServerForm({initial, me, keys = [], onSubmit, onCancel, submitLabel, lockRole}) {
+function ServerForm({initial, me, keys = [], onSubmit, onCancel, submitLabel, lockRole, onKeyCreated}) {
   const [form, setForm] = useState(initial)
+  const [keyForm, setKeyForm] = useState(null), [newKey, setNewKey] = useState(null), [keyBusy, setKeyBusy] = useState(false), [keyError, setKeyError] = useState('')
+  async function createKey() {
+    setKeyBusy(true); setKeyError('')
+    try {
+      const created = await call('/ssh-keys', {body: {name: keyForm.name.trim(), private_key: keyForm.upload ? keyForm.private_key : undefined}})
+      await onKeyCreated()
+      setForm(previous => ({...previous, ssh_key_id: created.id}))
+      setNewKey({...created, name: keyForm.name.trim(), install: keyForm.upload ? '' : created.install}); setKeyForm(null)
+    } catch (e) { setKeyError(e.message) } finally { setKeyBusy(false) }
+  }
   const set = (key, cast = value => value) => event => setForm(previous => ({...previous, [key]: cast(event.target.type === 'checkbox' ? event.target.checked : event.target.value)}))
   return <form className="console-form console-server-form" onSubmit={event => {event.preventDefault(); onSubmit(form)}}>
     <div className="console-row">
       <label>서버 이름<input value={form.name} onChange={set('name')} required maxLength={40} placeholder="gpu-01"/></label>
       {!lockRole && <label>역할<select value={form.role} onChange={set('role')}><option value="worker">GPU 서버 (모델 실행)</option><option value="lb">로드밸런서</option></select></label>}
-      <label>호스트 (IP·도메인)<input value={form.host} onChange={set('host')} required maxLength={253} placeholder="10.0.1.21"/></label>
+      <label>서버 IP 또는 도메인<input value={form.host} onChange={set('host')} required maxLength={253} placeholder="예: 203.0.113.21"/></label>
     </div>
     <div className="console-row">
       <label>SSH 포트<input type="number" min="1" max="65535" value={form.ssh_port} onChange={set('ssh_port', Number)} required/></label>
@@ -123,9 +133,31 @@ function ServerForm({initial, me, keys = [], onSubmit, onCancel, submitLabel, lo
     </div>
     {form.role === 'worker' && <label>모델 엔드포인트 (선택)<input value={form.endpoint} onChange={set('endpoint')} maxLength={200} placeholder="http://10.0.1.21:8000 · 비우면 GPU 성능 기반 시뮬레이션"/>
       <small>vLLM·llama.cpp 등 OpenAI 호환 주소를 넣으면 실제 요청을 보냅니다.</small></label>}
-    <label>실제 설치용 SSH 키<select value={form.ssh_key_id ?? ''} onChange={e => setForm(previous => ({...previous, ssh_key_id: e.target.value ? Number(e.target.value) : null}))}>
-      <option value="">지정 안 함 (시연 설치만)</option>{keys.map(k => <option key={k.id} value={k.id}>{k.name} · {k.fingerprint.slice(0, 20)}…</option>)}</select>
-      {!keys.length && <small>‘연동·알림 채널’에서 SSH 키를 먼저 만들 수 있습니다.</small>}</label>
+    <fieldset className="console-fieldset"><legend>SSH 접속 키</legend>
+      <div className="console-row">
+        <label className="grow">이 서버에 접속할 SSH 키<select value={form.ssh_key_id ?? ''} onChange={e => setForm(previous => ({...previous, ssh_key_id: e.target.value ? Number(e.target.value) : null}))}>
+          <option value="">지정 안 함 (시연 설치만)</option>{keys.map(k => <option key={k.id} value={k.id}>{k.name} · {k.fingerprint.slice(0, 20)}…</option>)}</select></label>
+        {onKeyCreated && !newKey && <button type="button" className="console-secondary" onClick={() => setKeyForm(x => x ? null : {name: form.name ? `${form.name} 키` : '', private_key: '', upload: false})}><KeyRound size={15}/>새 SSH 키 등록</button>}
+      </div>
+      {keyForm && !newKey && <div className="console-subform">
+        <div className="console-row">
+          <label className="grow">키 이름<input maxLength={40} value={keyForm.name} onChange={e => setKeyForm({...keyForm, name: e.target.value})} placeholder="예: gpu-01 배포 키"/></label>
+          <label className="console-check"><input type="checkbox" checked={keyForm.upload} onChange={e => setKeyForm({...keyForm, upload: e.target.checked})}/>가지고 있는 개인키 올리기</label>
+        </div>
+        {keyForm.upload && <label>개인키 (암호 없는 OpenSSH/PEM)<textarea rows="5" value={keyForm.private_key} onChange={e => setKeyForm({...keyForm, private_key: e.target.value})} placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" spellCheck="false"/></label>}
+        <small>{keyForm.upload ? '개인키는 암호화해 저장하고 다시 보여주지 않습니다.' : '새 키 쌍을 만들고, 서버에 넣을 공개키 명령을 보여드립니다.'}</small>
+        {keyError && <p className="console-error" role="alert">{keyError}</p>}
+        <div className="console-actions"><button type="button" className="console-primary" disabled={keyBusy || !keyForm.name.trim() || (keyForm.upload && !keyForm.private_key.trim())} onClick={createKey}>
+          <KeyRound size={15}/>{keyBusy ? '등록 중…' : keyForm.upload ? '키 등록' : '새 키 만들기'}</button>
+          <button type="button" className="console-ghost" onClick={() => setKeyForm(null)}>취소</button></div>
+      </div>}
+      {newKey && <div className="console-subform">
+        <p className="console-notice">‘{newKey.name}’ 키를 이 서버에 지정했습니다.{newKey.install ? ` 아래 명령을 서버(${form.ssh_user}@${form.host || '서버 주소'})에서 한 번 실행해 공개키를 등록해 주세요.` : ''}</p>
+        {newKey.install && <div className="console-copy"><span>서버에서 한 번 실행 · 지문 {newKey.fingerprint}</span><code>{newKey.install}</code>
+          <button type="button" className="console-ghost" onClick={() => navigator.clipboard?.writeText(newKey.install).catch(() => {})}>복사</button></div>}
+      </div>}
+      {!me.ssh_enabled && <small>이 콘솔은 실제 SSH 실행이 꺼져 있어, 키를 지정해도 설치·배포는 시연으로 진행됩니다.</small>}
+    </fieldset>
     <label className="console-check"><input type="checkbox" checked={form.preinstalled} onChange={set('preinstalled')}/>모델·게이트웨이가 이미 설치된 서버 (설치 단계를 건너뜀)</label>
     <div className="console-actions"><button className="console-primary">{submitLabel}</button>{onCancel && <button type="button" className="console-ghost" onClick={onCancel}>취소</button>}</div>
   </form>
@@ -136,7 +168,8 @@ export function ClustersPage({me, cluster, refresh, setClusterId}) {
   const [adding, setAdding] = useState(false), [editing, setEditing] = useState(null)
   const [settings, setSettings] = useState(null), [keys, setKeys] = useState([])
   const admin = ['owner', 'admin'].includes(me.user.role), operator = admin || me.user.role === 'operator'
-  useEffect(() => { if (admin) call('/ssh-keys').then(setKeys).catch(() => {}) }, [admin])
+  const loadKeys = () => call('/ssh-keys').then(setKeys).catch(() => {})
+  useEffect(() => { if (admin) loadKeys() }, [admin])
   useEffect(() => { if (cluster) setSettings({name: cluster.name, model: cluster.model, policy: cluster.policy, max_per_server: cluster.max_per_server}) }, [cluster?.id, cluster?.name, cluster?.model, cluster?.policy, cluster?.max_per_server])
   if (!cluster || !settings) return <NeedCluster cluster={cluster}/>
   const qless = cluster.gateway_kind === 'qless'
@@ -167,7 +200,7 @@ export function ClustersPage({me, cluster, refresh, setClusterId}) {
     <section className="routing-analysis-card">
       <div className="console-heading"><div><h3>서버</h3><p>로드밸런서 1대와 그 아래 GPU 서버를 관리합니다. 서버를 추가하면 설치·배포에서 설치 과정을 진행합니다.</p></div>
         {admin && <button className="console-primary" onClick={() => {setAdding(x => !x); setEditing(null)}}><Plus size={15}/>서버 추가</button>}</div>
-      {adding && <ServerForm me={me} keys={keys} initial={{...emptyServer, role: cluster.lb ? 'worker' : 'lb'}} submitLabel="등록"
+      {adding && <ServerForm me={me} keys={keys} onKeyCreated={loadKeys} initial={{...emptyServer, role: cluster.lb ? 'worker' : 'lb'}} submitLabel="등록"
         onCancel={() => setAdding(false)}
         onSubmit={async form => { if (await mutate('add', () => call(`/clusters/${cluster.id}/servers`, {body: form}), `${form.name} 서버를 등록했습니다.`)) setAdding(false) }}/>}
       <div className="routing-analysis-table console-table"><table>
@@ -189,7 +222,7 @@ export function ClustersPage({me, cluster, refresh, setClusterId}) {
                 mutate('delete', () => call(`/servers/${s.id}`, {method: 'DELETE'}), `${s.name} 서버를 삭제했습니다.`)
             }}>삭제</button>}
           </td></tr>
-          {editing === s.id && <tr><td colSpan="8"><ServerForm me={me} keys={keys} lockRole initial={{...emptyServer, ...s, gpu: s.gpu || 'A10G', endpoint: s.endpoint || '', preinstalled: Boolean(s.preinstalled)}} submitLabel="저장"
+          {editing === s.id && <tr><td colSpan="8"><ServerForm me={me} keys={keys} onKeyCreated={loadKeys} lockRole initial={{...emptyServer, ...s, gpu: s.gpu || 'A10G', endpoint: s.endpoint || '', preinstalled: Boolean(s.preinstalled)}} submitLabel="저장"
             onCancel={() => setEditing(null)}
             onSubmit={async form => {
               const {name, host, ssh_port, ssh_user, gpu, gpu_count, weight, endpoint, preinstalled, ssh_key_id} = form
@@ -643,7 +676,8 @@ async function downloadOpsPdf(profile, days, source) {
       company: clip(profile.company_name, 60), department: clip(profile.department, 45), role: clip(profile.author_title, 40),
       author: clip(profile.author_name, 35), recipient: clip(profile.report_recipient, 50)}}),
   })
-  if (response.status === 404) throw new Error('운영 DB 보고서는 로컬 운영 모니터링(AICAP_LOCAL_MONITOR=1)이 켜진 백엔드에서만 만들 수 있습니다.')
+  // 404: backend without the monitoring routes; 405: the public proxy does not expose them (they have no login check).
+  if (response.status === 404 || response.status === 405) throw new Error('운영 DB 상세 보고서는 아직 이 서버에서 켜져 있지 않습니다. 위의 기간별 운영 보고서(인쇄·PDF 저장)를 이용해 주세요.')
   if (!response.ok) {
     let detail = null
     try { detail = (await response.json()).detail } catch { /* non-JSON error */ }
