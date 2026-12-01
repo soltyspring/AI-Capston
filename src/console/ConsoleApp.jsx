@@ -1,6 +1,7 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react'
 import {Bell, BookOpenText, Boxes, ClipboardList, FileText, Gauge, KeyRound, LogOut, MessageSquareText, Plug, Rocket, Settings, Siren, Users, X} from 'lucide-react'
 import {call, SEVERITY, when} from './api.js'
+import {fillExampleOnTab} from './exampleFill.js'
 import {AlertsPage, ClustersPage, DeployPage, KnowledgePage, LoadTestPage, OverviewPage, PlaygroundPage, ReportPage, SettingsPage} from './ConsolePages.jsx'
 import {ApiKeysPage, IntegrationsPage, InvitePage, TeamPage} from './ConsoleTeam.jsx'
 import '../routing-analysis.css'
@@ -114,6 +115,10 @@ export default function ConsoleApp() {
     }
   }, [])
   useEffect(() => { refresh() }, [refresh])
+  useEffect(() => {
+    document.addEventListener('keydown', fillExampleOnTab)
+    return () => document.removeEventListener('keydown', fillExampleOnTab)
+  }, [])
   useEffect(() => {
     const update = () => setTab(tabFromHash())
     window.addEventListener('hashchange', update)
