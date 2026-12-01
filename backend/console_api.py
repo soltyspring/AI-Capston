@@ -60,6 +60,13 @@ def is_https(request):
     return peer in TRUSTED_PROXIES and request.headers.get('x-forwarded-proto') == 'https'
 
 
+def signup_allowed(email):
+    """Emails listed in AICAP_CONSOLE_SIGNUP_ALLOW may sign up even when sign-up is invite-only or closed.
+    This is how the first owner account is created on a fresh server."""
+    allowed = {item.strip().lower() for item in os.environ.get('AICAP_CONSOLE_SIGNUP_ALLOW', '').split(',') if item.strip()}
+    return str(email or '').strip().lower() in allowed
+
+
 def qless_preset_allowed(email):
     setting = os.environ.get('AICAP_CONSOLE_QLESS_PRESET', '1').strip()
     if setting in ('1', 'all'):
@@ -380,7 +387,7 @@ def router():
     @api.post('/auth/signup')
     async def signup(body: Signup, response: Response, request: Request):
         csrf(request)
-        if SIGNUP_POLICY != 'open':
+        if SIGNUP_POLICY != 'open' and not signup_allowed(body.email):
             raise HTTPException(403, '지금은 초대받은 사용자만 가입할 수 있습니다.' if SIGNUP_POLICY == 'invite'
                                 else '지금은 새 가입을 받지 않습니다.')
         ip = client_ip(request)
