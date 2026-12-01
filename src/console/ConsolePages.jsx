@@ -170,7 +170,7 @@ export function ClustersPage({me, cluster, refresh, setClusterId}) {
   const admin = ['owner', 'admin'].includes(me.user.role), operator = admin || me.user.role === 'operator'
   const loadKeys = () => call('/ssh-keys').then(setKeys).catch(() => {})
   useEffect(() => { if (admin) loadKeys() }, [admin])
-  useEffect(() => { if (cluster) setSettings({name: cluster.name, model: cluster.model, policy: cluster.policy, max_per_server: cluster.max_per_server}) }, [cluster?.id, cluster?.name, cluster?.model, cluster?.policy, cluster?.max_per_server])
+  useEffect(() => { if (cluster) setSettings({name: cluster.name, model: cluster.model, policy: cluster.policy, max_per_server: cluster.max_per_server, max_auto: cluster.max_auto !== 0}) }, [cluster?.id, cluster?.name, cluster?.model, cluster?.policy, cluster?.max_per_server, cluster?.max_auto])
   if (!cluster || !settings) return <NeedCluster cluster={cluster}/>
   const qless = cluster.gateway_kind === 'qless'
   const mutate = async (key, task, success) => { const result = await action.run(key, task, success); if (result !== undefined) await refresh(); return result }
@@ -191,8 +191,17 @@ export function ClustersPage({me, cluster, refresh, setClusterId}) {
         <div className="console-row">
           <label>분배 정책<select value={settings.policy} disabled={qless} onChange={e => setSettings({...settings, policy: e.target.value})}>
             {Object.entries(me.policies).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
-          <label>서버당 동시 처리 수<input type="number" min="1" max="64" value={settings.max_per_server} onChange={e => setSettings({...settings, max_per_server: Number(e.target.value)})}/></label>
         </div>
+        <details className="console-advanced">
+          <summary>고급 설정 · 서버당 동시 처리 수 {settings.max_auto ? '(GPU에 맞춰 자동)' : `(${settings.max_per_server}건 고정)`}</summary>
+          <p className="console-muted">GPU 서버 1대가 한꺼번에 처리하는 요청 수입니다. 이 수를 넘는 요청은 다른 서버로 가거나 대기열에서 기다립니다. 설치할 때 vLLM의 --max-num-seqs에도 들어갑니다.</p>
+          <label className="console-check"><input type="checkbox" checked={settings.max_auto} onChange={e => setSettings({...settings, max_auto: e.target.checked})}/>GPU 종류와 개수에 맞춰 자동으로 정하기 (권장)</label>
+          {settings.max_auto
+            ? cluster.servers.some(s => s.role === 'worker') && <ul className="console-limit-list">{cluster.servers.filter(s => s.role === 'worker').map(s =>
+                <li key={s.id}><strong>{s.name}</strong> · {s.gpu || 'GPU 미지정'} × {s.gpu_count} → 동시 {s.recommended_limit}건</li>)}</ul>
+            : <label>모든 GPU 서버에 같은 값 사용<input type="number" min="1" max="64" value={settings.max_per_server} onChange={e => setSettings({...settings, max_per_server: Number(e.target.value)})}/></label>}
+          <small>바꾼 값은 설치·배포를 다시 실행하면 로드밸런서와 GPU 서버에 반영됩니다.</small>
+        </details>
         <div className="console-actions"><button className="console-primary" disabled={Boolean(action.busy) || !admin}>{action.busy === 'settings' ? '저장 중…' : '설정 저장'}</button>{!admin && <small className="console-muted">설정 변경은 관리자 이상만 할 수 있습니다.</small>}</div>
       </form>
       <Feedback action={action}/>
@@ -209,7 +218,7 @@ export function ClustersPage({me, cluster, refresh, setClusterId}) {
           <th scope="row">{s.name}{s.endpoint && <small>실제 엔드포인트</small>}</th>
           <td>{s.role === 'lb' ? <Chip kind="info">로드밸런서</Chip> : `가중치 ${number(s.weight)}`}</td>
           <td>{s.ssh_user}@{s.host}:{s.ssh_port}</td>
-          <td>{s.role === 'worker' ? `${s.gpu || '—'} × ${s.gpu_count}` : '—'}{s.tokens_per_second && <small>{number(s.tokens_per_second)} tok/s</small>}</td>
+          <td>{s.role === 'worker' ? `${s.gpu || '—'} × ${s.gpu_count}` : '—'}{s.tokens_per_second && <small>{number(s.tokens_per_second)} tok/s</small>}{s.limit && <small>동시 {s.limit}건</small>}</td>
           <td><Metrics server={s}/></td>
           <td className="console-nowrap">{INSTALL[s.install_state] || s.install_state}{s.preinstalled ? <small>사전 설치</small> : null}{s.ssh_key_id ? <small>SSH 키 지정됨</small> : null}{s.host_fingerprint ? <small title={s.host_fingerprint}>호스트 키 기록됨</small> : null}</td>
           <td><Chip kind={HEALTH[s.health]?.[1]}>{HEALTH[s.health]?.[0]}</Chip>{s.fault ? <small>장애 주입 중</small> : s.health_detail && <small>{s.health_detail}</small>}</td>

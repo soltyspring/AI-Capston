@@ -69,12 +69,13 @@ qless_service() {  # name, command, log file
 
 
 def worker_steps(cluster, server):
+    from backend.console_engine import server_limit
     model = cluster['model']
     port = worker_port(server)
     q_model = shlex.quote(model)
     check = shlex.quote(worker_url(server))
     serve = (f'exec $HOME/qless/venv/bin/vllm serve {q_model} --host 0.0.0.0 --port {port} '
-             f'--max-num-seqs {int(cluster["max_per_server"])} --gpu-memory-utilization 0.85')
+             f'--max-num-seqs {int(server_limit(cluster, server))} --gpu-memory-utilization 0.85')
     return [
         ('connect', 'SSH 연결 확인', 'echo "연결됨: $(hostname) · $(uname -sr)"\n'
          'command -v python3 >/dev/null || { echo "python3가 없습니다. 먼저 설치해 주세요."; exit 3; }\n'
@@ -105,9 +106,10 @@ def worker_steps(cluster, server):
 
 
 def gateway_config(cluster, workers, token):
-    from backend.console_engine import tps
+    from backend.console_engine import server_limit, tps
     return {'token': token, 'policy': cluster['policy'], 'max_per_server': cluster['max_per_server'],
-            'workers': [{'name': w['name'], 'url': worker_url(w), 'weight': w['weight'], 'tps': round(tps(w), 1)}
+            'workers': [{'name': w['name'], 'url': worker_url(w), 'weight': w['weight'], 'tps': round(tps(w), 1),
+                         'limit': server_limit(cluster, w)}
                         for w in workers]}
 
 

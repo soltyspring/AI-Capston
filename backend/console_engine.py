@@ -19,6 +19,8 @@ import httpx
 from backend import console_store as store
 
 GPU_TPS = {'H100': 95, 'A100': 62, 'L40S': 48, 'RTX 4090': 45, 'A10G': 30, 'L4': 26, 'T4': 14}
+# Requests one GPU runs at once for a ~7-8B (AWQ/FP16) model, from its memory and speed. Multiplied by the GPU count.
+GPU_CONCURRENCY = {'H100': 16, 'A100': 12, 'L40S': 10, 'RTX 4090': 6, 'A10G': 6, 'L4': 4, 'T4': 2}
 POLICIES = {
     'qless_predicted': 'QLess 예측 기반 (예상 완료 시간 최소)',
     'least_connections': '최소 연결',
@@ -50,6 +52,17 @@ def client():
         http_client = httpx.AsyncClient(timeout=httpx.Timeout(120, connect=4), trust_env=False)
         http_client._cookies = _NoCookies()  # the public setter re-wraps into a plain jar
     return http_client
+
+
+def recommended_limit(server):
+    gpu = (server.get('gpu') or '').upper()
+    base = next((value for name, value in GPU_CONCURRENCY.items() if name.upper() in gpu), 4)
+    return min(64, base * max(1, server.get('gpu_count') or 1))
+
+
+def server_limit(cluster, server):
+    """Concurrent requests for one GPU server: automatic from its GPU unless the cluster sets a fixed number."""
+    return recommended_limit(server) if cluster.get('max_auto') else cluster['max_per_server']
 
 
 def tps(server):
@@ -102,11 +115,12 @@ def candidates(cluster, workers, state, predicted):
         inflight = state.inflight.get(worker['id'], 0)
         speed = tps(worker)
         service = predicted / speed * (1 + .12*inflight)
-        over = max(0, inflight - cluster['max_per_server'] + 1)
+        limit = server_limit(cluster, worker)
+        over = max(0, inflight - limit + 1)
         wait = over * (state.ewma.get(worker['id'], 4000) / 1000)
         rows.append({'server_id': worker['id'], 'server': worker['name'], 'inflight': inflight,
                      'tokens_per_second': round(speed, 1), 'expected_seconds': round(wait + service, 2),
-                     'full': inflight >= cluster['max_per_server'], 'weight': worker['weight']})
+                     'full': inflight >= limit, 'limit': limit, 'weight': worker['weight']})
     return rows
 
 
@@ -355,7 +369,7 @@ def _demo_steps(cluster, server_rows):
             ('runtime', 'Python 가상환경과 vLLM 설치', 'python3 -m venv ~/qless/venv && ~/qless/venv/bin/pip install vllm'),
             ('model', f'모델 내려받기 · {model}', f'~/qless/venv/bin/python -c "snapshot_download({model!r})"'),
             ('service', 'vLLM 서비스 등록·기동',
-             f'systemctl --user enable --now qless-vllm  # vllm serve {model} --port 8000 --max-num-seqs {cluster["max_per_server"]}'),
+             f'systemctl --user enable --now qless-vllm  # vllm serve {model} --port 8000 --max-num-seqs {server_limit(cluster, worker)}'),
             ('health', '모델 엔드포인트 응답 확인', f"curl -sf {worker.get('endpoint') or 'http://127.0.0.1:8000'}/v1/models"),
         ]
         for key, title, command in install:

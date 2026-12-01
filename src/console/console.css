@@ -217,3 +217,8 @@
 .integrated-dashboard .simulation-app .console .console-table td.console-nowrap{white-space:nowrap;min-width:76px}
 .console-subform{display:grid;gap:10px;padding:12px;border-radius:10px;background:var(--console-soft)}
 .console-subform .console-copy{margin-top:0;background:#fff}
+.console-advanced{border:1px solid var(--console-line);border-radius:12px;padding:10px 14px;display:grid;gap:10px}
+.console-advanced summary{cursor:pointer;font-weight:700;font-size:14px;color:var(--analysis-ink)}
+.console-advanced:not([open]){padding-bottom:10px}
+.console-advanced small{color:var(--analysis-muted)}
+.console-limit-list{margin:0;padding-left:18px;display:grid;gap:4px;font-size:14px}

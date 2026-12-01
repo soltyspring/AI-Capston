@@ -175,6 +175,7 @@ class ClusterIn(BaseModel):
     model: str = Field(default=engine.MODELS[0], max_length=120)
     policy: Literal['qless_predicted', 'least_connections', 'round_robin', 'weighted'] = 'qless_predicted'
     max_per_server: int = Field(default=4, ge=1, le=64)
+    max_auto: bool = True
 
 
 class ClusterPatch(BaseModel):
@@ -182,6 +183,7 @@ class ClusterPatch(BaseModel):
     model: str | None = Field(default=None, max_length=120)
     policy: Literal['qless_predicted', 'least_connections', 'round_robin', 'weighted'] | None = None
     max_per_server: int | None = Field(default=None, ge=1, le=64)
+    max_auto: bool | None = None
     lb_server_id: int | None = None
 
 
@@ -311,6 +313,8 @@ def cluster_view(db, cluster):
     for row in rows:
         row['inflight'] = state.inflight.get(row['id'], 0) if state else 0
         row['tokens_per_second'] = round(engine.tps(row), 1) if row['role'] == 'worker' else None
+        row['limit'] = engine.server_limit(cluster, row) if row['role'] == 'worker' else None
+        row['recommended_limit'] = engine.recommended_limit(row) if row['role'] == 'worker' else None
     lb = next((r for r in rows if r['id'] == cluster['lb_server_id']), None)
     cluster = {k: v for k, v in cluster.items() if k != 'gateway_token_enc'}
     return {**cluster, 'policy_label': engine.POLICIES.get(cluster['policy'], cluster['policy']),
@@ -495,9 +499,9 @@ def router():
     @api.post('/clusters')
     def create_cluster(body: ClusterIn, session=Depends(console_admin_need("ADMIN"))):
         with store.connect() as db:
-            cluster_id = db.execute('INSERT INTO clusters (workspace_id,name,model,policy,max_per_server,created_at) VALUES (?,?,?,?,?,?)',
+            cluster_id = db.execute('INSERT INTO clusters (workspace_id,name,model,policy,max_per_server,max_auto,created_at) VALUES (?,?,?,?,?,?,?)',
                                     (session['workspace_id'], body.name.strip(), body.model, body.policy, body.max_per_server,
-                                     store.now())).lastrowid
+                                     int(body.max_auto), store.now())).lastrowid
             return cluster_view(db, store.cluster(db, session['workspace_id'], cluster_id))
 
     @api.post('/clusters/preset/{kind}')

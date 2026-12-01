@@ -36,7 +36,7 @@ def predict_tokens(prompt):
 
 def choose(predicted):
     limit = config.get('max_per_server', 4)
-    ready = [w for w in workers.values() if w['healthy'] is not False and w['inflight'] < limit]
+    ready = [w for w in workers.values() if w['healthy'] is not False and w['inflight'] < w.get('limit', limit)]
     if not ready:
         return None, 'all workers busy'
     policy = config.get('policy', 'qless_predicted')

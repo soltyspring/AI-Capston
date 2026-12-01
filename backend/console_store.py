@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, workspace_id INTEGER NOT NULL, expires_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS clusters (
     id INTEGER PRIMARY KEY, workspace_id INTEGER NOT NULL, name TEXT NOT NULL, model TEXT NOT NULL,
-    policy TEXT NOT NULL, lb_server_id INTEGER, max_per_server INTEGER NOT NULL DEFAULT 4,
+    policy TEXT NOT NULL, lb_server_id INTEGER, max_per_server INTEGER NOT NULL DEFAULT 4, max_auto INTEGER NOT NULL DEFAULT 1,
     status TEXT NOT NULL DEFAULT 'draft', gateway_kind TEXT NOT NULL DEFAULT 'builtin', gateway_url TEXT,
     created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS servers (
@@ -127,7 +127,7 @@ def init(path=None):
     with connect(path) as db:
         db.execute('PRAGMA journal_mode=WAL')
         db.executescript(SCHEMA)
-        for table, columns in (('servers', SERVER_COLUMNS), ('clusters', {'gateway_token_enc': 'TEXT'})):
+        for table, columns in (('servers', SERVER_COLUMNS), ('clusters', {'gateway_token_enc': 'TEXT', 'max_auto': 'INTEGER NOT NULL DEFAULT 1'})):
             present = {r[1] for r in db.execute(f'PRAGMA table_info({table})')}
             for column, kind in columns.items():
                 if column not in present:
