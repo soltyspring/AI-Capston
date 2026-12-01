@@ -78,8 +78,10 @@
 .console-table thead th{font-size:12px;color:var(--analysis-muted);font-weight:700;white-space:nowrap}
 .console-table :is(th,td) small{display:block;font-size:12px;margin-top:2px;font-weight:400}
 .console-table tr.picked{background:var(--console-info-bg)}
-.console-row-actions{display:flex;flex-wrap:wrap;gap:4px}
-.console-row-actions button{border:1px solid var(--console-line);background:#fff;border-radius:7px;padding:5px 9px;font-size:13px;color:var(--analysis-ink);min-height:32px}
+/* stays a table cell (display:flex on a td breaks the row borders); buttons wrap with their own margins */
+.console-row-actions{white-space:normal}
+.console-row-actions button{border:1px solid var(--console-line);background:#fff;border-radius:7px;padding:5px 9px;font-size:13px;color:var(--analysis-ink);min-height:32px;margin:2px 4px 2px 0}
+.console-row-actions>small{color:var(--analysis-muted);font-size:13px}
 .console-row-actions button:hover{border-color:var(--analysis-blue)}
 .console-row-actions button.danger{color:var(--console-bad)}
 .console-server-form{background:var(--console-soft);border-radius:12px;padding:14px;margin:10px 0}

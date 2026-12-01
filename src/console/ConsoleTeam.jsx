@@ -62,7 +62,7 @@ export function TeamPage({me, refresh}) {
           <td>{admin && m.role !== 'owner' && m.id !== me.user.user_id ? <select aria-label={`${m.name} 권한`} value={m.role} onChange={async e => {
             await action.run('role', () => call(`/members/${m.id}`, {method: 'PATCH', body: {role: e.target.value}}), `${m.name}의 권한을 바꿨습니다.`); load()
           }}>{Object.entries(ROLE_LABEL).filter(([r]) => LEVEL[r] <= LEVEL[me.user.role]).map(([r, label]) => <option key={r} value={r}>{label}</option>)}</select> : ROLE_LABEL[m.role]}</td>
-          <td className="console-row-actions">{admin && m.role !== 'owner' && m.id !== me.user.user_id &&
+          <td className="console-row-actions">{m.id === me.user.user_id ? <small>본인 계정</small> : m.role === 'owner' ? <small>소유자는 변경 불가</small> : !admin ? <small>—</small> : null}{admin && m.role !== 'owner' && m.id !== me.user.user_id &&
             <button type="button" className="danger" onClick={async () => {
               if (!window.confirm(`${m.name}(${m.email})을(를) 팀에서 내보낼까요? 바로 로그아웃됩니다.`)) return
               await action.run('remove', () => call(`/members/${m.id}`, {method: 'DELETE'}), '팀에서 내보냈습니다.'); load()
