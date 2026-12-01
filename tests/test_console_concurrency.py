@@ -76,3 +76,24 @@ class OpsReportTests(Base):
         self.assertTrue(r.content.startswith(b'%PDF'))
         self.assertIn('attachment', r.headers['content-disposition'])
         self.assertEqual(self.client.get('/api/console/ops-reports/unknown').status_code, 404)
+
+
+class PdfFontCacheTests(TestCase):
+    def test_static_fonts_are_cached_on_disk(self):
+        import os
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        try:
+            from backend import monitoring_pdf
+        except ImportError:
+            self.skipTest('reportlab not installed')
+        with TemporaryDirectory() as folder, patch.dict(os.environ, {'AICAP_PDF_FONT_CACHE': folder}):
+            monitoring_pdf.register_fonts.cache_clear()
+            monitoring_pdf.register_fonts()
+            cached = sorted(p.name for p in Path(folder).glob('*.ttf'))
+            self.assertEqual(len(cached), 2)
+            monitoring_pdf.register_fonts.cache_clear()
+            with patch.object(monitoring_pdf, 'instantiateVariableFont', side_effect=AssertionError('should use cache')):
+                monitoring_pdf.register_fonts()
+            monitoring_pdf.register_fonts.cache_clear()

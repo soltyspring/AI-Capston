@@ -1,4 +1,5 @@
 """Print-ready Korean operations brief and conditional incident detail page."""
+import os
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
@@ -19,17 +20,32 @@ WHITE, LIGHT, WARM = map(HexColor, ('#ffffff', '#d9e7f7', '#fff3e3'))
 FONT_LOCK = Lock()
 
 
+WEIGHTS = ((400, 'QLessBody'), (690, 'QLessBold'))
+
+
+def font_cache_dir():
+    return Path(os.environ.get('AICAP_PDF_FONT_CACHE') or Path.home()/'.cache/qless-pdf-fonts').expanduser()
+
+
 @lru_cache(maxsize=1)
 def register_fonts():
+    """Static Korean fonts cut from the variable font. Cutting takes a minute on a busy host, so the result is
+    kept on disk (keyed by the source file) and later starts load it in well under a second."""
     font_path = Path(__file__).resolve().parents[1]/'public/fonts/PretendardVariable.woff2'
-    with VariableFont(font_path) as original:
-        for weight, name in ((400, 'QLessBody'), (690, 'QLessBold')):
-            with instantiateVariableFont(original, {'wght': weight}) as font:
-                font.flavor = None
-                output = BytesIO()
-                font.save(output)
-                output.seek(0)
-                pdfmetrics.registerFont(TTFont(name, output))
+    stat = font_path.stat()
+    cache = font_cache_dir()
+    files = {name: cache/f'{name}-{weight}-{stat.st_size}-{int(stat.st_mtime)}.ttf' for weight, name in WEIGHTS}
+    if not all(path.is_file() for path in files.values()):
+        cache.mkdir(parents=True, exist_ok=True)
+        with VariableFont(font_path) as original:
+            for weight, name in WEIGHTS:
+                with instantiateVariableFont(original, {'wght': weight}) as font:
+                    font.flavor = None
+                    partial = files[name].with_suffix('.tmp')
+                    font.save(partial)
+                    os.replace(partial, files[name])
+    for _, name in WEIGHTS:
+        pdfmetrics.registerFont(TTFont(name, str(files[name])))
 
 
 def render_pdf(data):
