@@ -45,13 +45,13 @@ function AuthScreen({onDone}) {
   const field = (key, label, props = {}) => <label>{label}<input value={form[key]} onChange={set(key)} required {...props}/></label>
   return <section className="routing-analysis-card console-auth" aria-labelledby="console-auth-title">
     <div className="console-auth-intro">
-      <span className="routing-analysis-kicker">QLess · AI 추론 서버 로드밸런싱 솔루션</span>
-      <h2 id="console-auth-title">GPU 서버를 등록하면<br/>설치부터 분배까지 한 번에</h2>
+      <span className="routing-analysis-kicker">QLess · AI 서버 부하 분산 솔루션</span>
+      <h2 id="console-auth-title">GPU 서버만 등록하면<br/>설치부터 요청 나누기까지 한 번에</h2>
       <ul>
-        <li>로드밸런서와 GPU 서버를 등록하고 언제든 추가·삭제</li>
-        <li>모델(Qwen 등)·게이트웨이 설치 과정과 분배 테스트 자동 실행</li>
-        <li>장애 감지 시 페이지 알림, 기간별 운영 보고서</li>
-        <li>운영 문서와 기록으로 답하는 RAG 운영 도우미</li>
+        <li>요청을 나눠 주는 서버(로드밸런서)와 GPU 서버를 등록하고 언제든 추가·삭제</li>
+        <li>AI 모델(Qwen 등) 설치와 요청 나누기 테스트를 자동으로 진행</li>
+        <li>서버에 문제가 생기면 바로 알림, 기간별 운영 보고서 자동 작성</li>
+        <li>운영 문서와 기록을 찾아 답해 주는 운영 도우미</li>
       </ul>
     </div>
     <form className="console-form console-auth-form" onSubmit={submit}>

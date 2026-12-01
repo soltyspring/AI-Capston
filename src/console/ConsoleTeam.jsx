@@ -5,9 +5,9 @@ import {call, date, number, when} from './api.js'
 
 const ROLE_LABEL = {owner: '소유자', admin: '관리자', operator: '운영자', viewer: '열람자'}
 const ROLE_HELP = {
-  admin: '클러스터·서버 관리, 실제 설치, SSH 키·알림 채널·API 키·팀원 관리',
-  operator: 'AI 요청, 분배 테스트, 시연 배포, 알림 처리, 지식베이스 문서 관리',
-  viewer: '화면 조회, RAG 질문, 보고서 보기',
+  admin: '클러스터·서버 관리, 실제 설치, 서버 접속 키·알림·API 키·팀원 관리',
+  operator: 'AI 요청 보내기, 분배 테스트, 시연 설치, 알림 확인, 운영 도우미 문서 관리',
+  viewer: '화면 보기, 운영 도우미에 질문, 보고서 보기',
 }
 const LEVEL = {viewer: 0, operator: 1, admin: 2, owner: 3}
 export const can = (me, level) => LEVEL[me?.user?.role] >= LEVEL[level]
@@ -136,11 +136,11 @@ export function InvitePage({token, signedIn, onDone}) {
 // ---------- integrations: SSH keys + notification channels ----------
 
 const KIND_FIELDS = {
-  slack: [['url', '웹훅 URL', 'https://hooks.slack.com/services/…']],
+  slack: [['url', '슬랙 웹훅 주소 (슬랙 앱 설정에서 복사)', 'https://hooks.slack.com/services/…']],
   discord: [['url', '웹훅 URL', 'https://discord.com/api/webhooks/…']],
-  webhook: [['url', '웹훅 URL', 'https://example.com/qless-alerts']],
+  webhook: [['url', '알림을 받을 주소 (웹훅)', 'https://example.com/qless-alerts']],
   email: [['to', '받는 메일', 'ops@company.com']],
-  sms: [['to', '받는 전화번호', '010-1234-5678'], ['url', '문자 발송 업체 웹훅 URL', 'https://sms-provider.example/send']],
+  sms: [['to', '받는 전화번호', '010-1234-5678'], ['url', '문자 발송 업체가 알려 준 주소 (웹훅)', 'https://sms-provider.example/send']],
 }
 const SEVERITY_LABEL = {info: '모든 알림', warning: '주의 이상', critical: '긴급만'}
 
@@ -154,9 +154,9 @@ export function IntegrationsPage({me}) {
   if (!can(me, 'admin')) return <NeedRole me={me} level="admin"/>
   return <>
     <section className="routing-analysis-card">
-      <h3>SSH 키 (실제 설치용)</h3>
+      <h3>서버 접속 키 (SSH 키)</h3>
       <p>콘솔이 키를 만들면 공개키만 서버의 <code>~/.ssh/authorized_keys</code>에 추가하면 됩니다. 개인키는 암호화해 저장하고 화면에 다시 보여 주지 않습니다. 서버마다 ‘클러스터·서버 → 수정’에서 키를 지정합니다.</p>
-      {!me.ssh_enabled && <p className="console-error">이 콘솔은 실제 설치(SSH)가 꺼져 있어 키를 등록해도 시연 설치만 실행됩니다.</p>}
+      {!me.ssh_enabled && <p className="console-error">지금 이 콘솔은 실제 서버 접속이 꺼져 있어, 키를 등록해도 설치는 화면 시연으로만 진행됩니다.</p>}
       <form className="console-form" onSubmit={async event => {
         event.preventDefault()
         const result = await action.run('key', () => call('/ssh-keys', {body: {name: keyForm.name, private_key: keyForm.upload ? keyForm.private_key : undefined}}),
@@ -165,16 +165,16 @@ export function IntegrationsPage({me}) {
       }}>
         <div className="console-row">
           <label className="grow">키 이름<input required maxLength={40} value={keyForm.name} onChange={e => setKeyForm({...keyForm, name: e.target.value})} placeholder="예: 운영 서버 배포 키"/></label>
-          <label className="console-check"><input type="checkbox" checked={keyForm.upload} onChange={e => setKeyForm({...keyForm, upload: e.target.checked})}/>기존 개인키 올리기</label>
+          <label className="console-check"><input type="checkbox" checked={keyForm.upload} onChange={e => setKeyForm({...keyForm, upload: e.target.checked})}/>가지고 있는 개인키 올리기</label>
         </div>
-        {keyForm.upload && <label>개인키 (암호 없는 OpenSSH/PEM)<textarea rows="5" value={keyForm.private_key} onChange={e => setKeyForm({...keyForm, private_key: e.target.value})} placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" spellCheck="false"/></label>}
+        {keyForm.upload && <label>개인키 파일 내용 (암호가 걸리지 않은 키)<textarea rows="5" value={keyForm.private_key} onChange={e => setKeyForm({...keyForm, private_key: e.target.value})} placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" spellCheck="false"/></label>}
         <div className="console-actions"><button className="console-primary" disabled={Boolean(action.busy)}><KeyRound size={15}/>{keyForm.upload ? '키 등록' : '새 키 만들기'}</button></div>
       </form>
       {newKey && <>
-        <CopyBox label={`서버에서 한 번 실행 · 지문 ${newKey.fingerprint}`} value={newKey.install}/>
+        <CopyBox label={`서버에 접속해 이 명령을 한 번 실행하세요 · 키 확인값 ${newKey.fingerprint}`} value={newKey.install}/>
       </>}
       {keys.length > 0 && <div className="routing-analysis-table console-table"><table>
-        <thead><tr><th scope="col">키</th><th scope="col">지문</th><th scope="col">사용 서버</th><th scope="col">관리</th></tr></thead>
+        <thead><tr><th scope="col">키</th><th scope="col">키 확인값</th><th scope="col">사용 서버</th><th scope="col">관리</th></tr></thead>
         <tbody>{keys.map(k => <tr key={k.id}><th scope="row">{k.name}<small>{date(k.created_at)}</small></th><td><code>{k.fingerprint}</code></td><td>{k.servers}대</td>
           <td className="console-row-actions">
             <button type="button" onClick={() => navigator.clipboard?.writeText(k.public_key)}>공개키 복사</button>
@@ -186,7 +186,7 @@ export function IntegrationsPage({me}) {
     </section>
     <section className="routing-analysis-card">
       <h3>외부 알림 채널</h3>
-      <p>페이지 알림과 함께 슬랙·디스코드·웹훅·메일·문자로 보냅니다. 주소는 암호화해 저장하고 일부만 표시합니다. 내부망 주소로는 보내지 않습니다.</p>
+      <p>콘솔 화면 알림과 함께 슬랙·디스코드·메일·문자 등으로도 받을 수 있습니다. 입력한 주소는 암호화해 저장하고 일부만 보여 줍니다.</p>
       <form className="console-form" onSubmit={async event => {
         event.preventDefault()
         const result = await action.run('channel', () => call('/channels', {body: form}), '채널을 추가했습니다. 테스트 발송으로 확인해 보세요.')
@@ -237,7 +237,7 @@ export function ApiKeysPage({me, clusters}) {
   return <>
     <section className="routing-analysis-card">
       <h3>API 키</h3>
-      <p>고객 서비스가 OpenAI 호환 방식으로 우리 게이트웨이에 요청을 보낼 때 쓰는 키입니다. 키마다 연결할 클러스터와 분당·월간 한도를 정합니다. 키 원문은 만들 때 한 번만 보여 줍니다.</p>
+      <p>우리 서비스(앱·웹사이트)가 이 클러스터의 AI 모델을 쓸 때 넣는 비밀 키입니다. OpenAI API와 같은 방식으로 호출합니다. 키마다 연결할 클러스터와 분당·월간 한도를 정합니다. 키 원문은 만들 때 한 번만 보여 줍니다.</p>
       <form className="console-form" onSubmit={async event => {
         event.preventDefault()
         const result = await action.run('create', () => call('/api-keys', {body: {...form, cluster_id: Number(form.cluster_id)}}), '키를 만들었습니다. 지금 복사해 두세요.')
@@ -253,7 +253,7 @@ export function ApiKeysPage({me, clusters}) {
         <div className="console-actions"><button className="console-primary" disabled={Boolean(action.busy) || !clusters.length}><KeyRound size={15}/>키 만들기</button></div>
       </form>
       <Feedback action={action}/>
-      {created && <><CopyBox label="API 키 (다시 볼 수 없습니다)" value={created.key}/><CopyBox label="호출 예시" value={sample}/></>}
+      {created && <><CopyBox label="API 키 (이 화면을 벗어나면 다시 볼 수 없으니 지금 복사해 두세요)" value={created.key}/><CopyBox label="호출 예시" value={sample}/></>}
     </section>
     {keys.length > 0 && <section className="routing-analysis-card"><h3>발급한 키와 사용량</h3>
       <div className="routing-analysis-table console-table"><table>
