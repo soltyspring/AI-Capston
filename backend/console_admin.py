@@ -23,6 +23,7 @@ INVITE_DAYS = 7
 rate_windows = defaultdict(deque)
 OPS_REPORT_PARALLEL = 2        # the report scans the operating DB; keep the web host responsive
 OPS_REPORT_KEEP = 1800         # finished PDFs are kept for 30 minutes
+OPS_REPORT_TIMEOUT = 900       # give up on a report after 15 minutes
 ops_reports = {}
 ops_lock = threading.Lock()
 
@@ -34,11 +35,15 @@ def expire_ops_reports():
 
 
 def run_ops_report(report_id, request):
-    from backend import monitoring_local
-    from backend.monitoring_pdf import render_pdf
+    """Waits in a thread for a worker process, so a minutes-long report never blocks console requests."""
+    from concurrent.futures.process import BrokenProcessPool
+    from backend import ops_report_worker
     try:
-        pdf = render_pdf(monitoring_local.build_report(*monitoring_local.default_paths(), request))
-        update = {'status': 'done', 'pdf': pdf}
+        future = ops_report_worker.pool(OPS_REPORT_PARALLEL).submit(ops_report_worker.build_pdf, request.model_dump())
+        update = {'status': 'done', 'pdf': future.result(timeout=OPS_REPORT_TIMEOUT)}
+    except BrokenProcessPool:
+        ops_report_worker.reset()
+        update = {'status': 'failed', 'error': '보고서 작업 프로세스가 멈췄습니다. 다시 시도해 주세요.'}
     except Exception as error:  # report the failure to the waiting page instead of losing it in the thread
         update = {'status': 'failed', 'error': f'보고서를 만들지 못했습니다: {type(error).__name__}'}
     with ops_lock:
